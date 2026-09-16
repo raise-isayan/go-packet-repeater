@@ -325,6 +325,58 @@ func TestParseProxyModes(t *testing.T) {
 		}
 	})
 
+	t.Run("explicit SOCKS5 keyword is the same as bare socks", func(t *testing.T) {
+		cfg, err := Parse([]string{"socks5", "8888"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.Mode != ModeSOCKSProxy {
+			t.Errorf("Mode = %v, want ModeSOCKSProxy", cfg.Mode)
+		}
+	})
+
+	t.Run("SOCKS4 proxy", func(t *testing.T) {
+		cfg, err := Parse([]string{"socks4", "8888"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.Mode != ModeSOCKS4Proxy {
+			t.Errorf("Mode = %v, want ModeSOCKS4Proxy", cfg.Mode)
+		}
+		if cfg.Listen.Addr != "0.0.0.0:8888" {
+			t.Errorf("Listen.Addr = %q, want 0.0.0.0:8888", cfg.Listen.Addr)
+		}
+	})
+
+	t.Run("uppercase SOCKS4 keyword", func(t *testing.T) {
+		cfg, err := Parse([]string{"SOCKS4", "8888"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.Mode != ModeSOCKS4Proxy {
+			t.Errorf("Mode = %v, want ModeSOCKS4Proxy", cfg.Mode)
+		}
+	})
+
+	t.Run("mixed case socks4 does not trigger proxy mode and errors as bad host", func(t *testing.T) {
+		if _, err := Parse([]string{"Socks4", "8888"}); err == nil {
+			t.Fatal("expected error for mixed-case 'Socks4' (not a valid host:port either)")
+		}
+	})
+
+	t.Run("SOCKS4 proxy chained to upstream", func(t *testing.T) {
+		cfg, err := Parse([]string{"192.0.2.11:7777/socks4", "8888"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.Mode != ModeSOCKS4Proxy {
+			t.Errorf("Mode = %v, want ModeSOCKS4Proxy", cfg.Mode)
+		}
+		if cfg.UpstreamAddr != "192.0.2.11:7777" {
+			t.Errorf("UpstreamAddr = %q, want 192.0.2.11:7777", cfg.UpstreamAddr)
+		}
+	})
+
 	t.Run("uppercase keyword", func(t *testing.T) {
 		cfg, err := Parse([]string{"PROXY", "8888"})
 		if err != nil {
@@ -581,6 +633,56 @@ func TestParseProxyConversion(t *testing.T) {
 		}
 		if cfg.Mode != ModeSOCKSProxy || cfg.UpstreamKind != ModeSOCKSProxy {
 			t.Errorf("cfg = %+v, want Mode=UpstreamKind=ModeSOCKSProxy", cfg)
+		}
+	})
+
+	t.Run("SOCKS4 upstream chain with SOCKS5 listen converts frontend to SOCKS5", func(t *testing.T) {
+		// gopr 127.0.0.1:1080/socks4 8888/socks5
+		cfg, err := Parse([]string{"127.0.0.1:1080/socks4", "8888/socks5"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.Mode != ModeSOCKSProxy {
+			t.Errorf("Mode = %v, want ModeSOCKSProxy (frontend from <listen>)", cfg.Mode)
+		}
+		if cfg.UpstreamKind != ModeSOCKS4Proxy {
+			t.Errorf("UpstreamKind = %v, want ModeSOCKS4Proxy (backend from <target>)", cfg.UpstreamKind)
+		}
+		if cfg.UpstreamAddr != "127.0.0.1:1080" {
+			t.Errorf("UpstreamAddr = %q, want 127.0.0.1:1080", cfg.UpstreamAddr)
+		}
+	})
+
+	t.Run("SOCKS5 upstream chain with SOCKS4 listen converts frontend to SOCKS4", func(t *testing.T) {
+		// gopr 127.0.0.1:1080/socks5 8888/socks4
+		cfg, err := Parse([]string{"127.0.0.1:1080/socks5", "8888/socks4"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.Mode != ModeSOCKS4Proxy {
+			t.Errorf("Mode = %v, want ModeSOCKS4Proxy (frontend from <listen>)", cfg.Mode)
+		}
+		if cfg.UpstreamKind != ModeSOCKSProxy {
+			t.Errorf("UpstreamKind = %v, want ModeSOCKSProxy (backend from <target>)", cfg.UpstreamKind)
+		}
+		if cfg.UpstreamAddr != "127.0.0.1:1080" {
+			t.Errorf("UpstreamAddr = %q, want 127.0.0.1:1080", cfg.UpstreamAddr)
+		}
+	})
+
+	t.Run("bare socks4 target with socks listen converts frontend to SOCKS5", func(t *testing.T) {
+		cfg, err := Parse([]string{"socks4", "8888/socks"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.Mode != ModeSOCKSProxy {
+			t.Errorf("Mode = %v, want ModeSOCKSProxy (frontend from <listen>)", cfg.Mode)
+		}
+		if cfg.UpstreamKind != ModeSOCKS4Proxy {
+			t.Errorf("UpstreamKind = %v, want ModeSOCKS4Proxy (backend from <target>)", cfg.UpstreamKind)
+		}
+		if cfg.UpstreamAddr != "" {
+			t.Errorf("UpstreamAddr = %q, want empty (bare keyword, no chain)", cfg.UpstreamAddr)
 		}
 	})
 

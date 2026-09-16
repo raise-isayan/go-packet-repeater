@@ -1,5 +1,5 @@
-// Package proxy implements gopr's "proxy" (HTTP) and "socks" (SOCKS5)
-// modes.
+// Package proxy implements gopr's "proxy" (HTTP), "socks"/"socks5" (SOCKS5),
+// and "socks4" (SOCKS4/4a) modes.
 package proxy
 
 import (
@@ -25,23 +25,26 @@ import (
 // cfg.LogLevel/cfg.Verbose select diagnostic detail and data dumping (-d/-v),
 // same as forwarding mode.
 //
-// When cfg.UpstreamAddr is set (<target> was "<host:port>/proxy" or
-// "<host:port>/socks"), every request is relayed through that upstream
-// proxy/SOCKS server instead of being dialed directly, chosen by
-// cfg.UpstreamKind: ModeHTTPProxy issues a CONNECT to the upstream for
-// tunneled requests and sends plain requests via an http.Transport
-// configured with the upstream as its Proxy; ModeSOCKSProxy instead
-// establishes a SOCKS5 CONNECT to the upstream (see dialUpstreamSOCKS) for
-// both tunneled and plain requests -- the latter via socksBackedTransport,
-// since a plain (non-CONNECT) HTTP forward has no SOCKS equivalent of its
-// own. This lets <listen> speak the HTTP-proxy wire protocol to clients
-// while <target> chains to a SOCKS backend, converting between the two
-// (SKILL.md's "Proxy変換"); cfg.UpstreamKind == ModeHTTPProxy reproduces the
-// original, non-converting behavior. cfg.ForwardAuth (-F -user=), when set,
-// presents credentials to that upstream: HTTP Basic preemptively and Digest
-// (RFC 2617) on a 407 challenge for an HTTP-proxy upstream (see
-// upstreamAuthTransport and dialUpstreamConnect), or SOCKS5
-// username/password (RFC 1929) for a SOCKS upstream (see dialUpstreamSOCKS).
+// When cfg.UpstreamAddr is set (<target> was "<host:port>/proxy",
+// "<host:port>/socks", or "<host:port>/socks4"), every request is relayed
+// through that upstream proxy/SOCKS server instead of being dialed
+// directly, chosen by cfg.UpstreamKind: ModeHTTPProxy issues a CONNECT to
+// the upstream for tunneled requests and sends plain requests via an
+// http.Transport configured with the upstream as its Proxy; ModeSOCKSProxy
+// and ModeSOCKS4Proxy instead establish a SOCKS5 (dialUpstreamSOCKS) or
+// SOCKS4/4a (dialUpstreamSOCKS4) CONNECT to the upstream for both tunneled
+// and plain requests -- the latter via newSOCKSBackedTransport/
+// newSOCKS4BackedTransport, since a plain (non-CONNECT) HTTP forward has no
+// SOCKS equivalent of its own. This lets <listen> speak the HTTP-proxy wire
+// protocol to clients while <target> chains to a SOCKS backend, converting
+// between the two (SKILL.md's "Proxy変換"); cfg.UpstreamKind == ModeHTTPProxy
+// reproduces the original, non-converting behavior. cfg.ForwardAuth
+// (-F -user=), when set, presents credentials to that upstream: HTTP Basic
+// preemptively and Digest (RFC 2617) on a 407 challenge for an HTTP-proxy
+// upstream (see upstreamAuthTransport and dialUpstreamConnect), SOCKS5
+// username/password (RFC 1929) for a SOCKS5 upstream (see
+// dialUpstreamSOCKS), or the bare USERID field (no password) for a SOCKS4
+// upstream (see dialUpstreamSOCKS4).
 func RunHTTP(ctx context.Context, cfg *config.Config) error {
 	log := logx.New(logx.Level(cfg.LogLevel), cfg.Verbose)
 	addr := cfg.Listen.Addr
@@ -55,6 +58,8 @@ func RunHTTP(ctx context.Context, cfg *config.Config) error {
 		transport = http.DefaultTransport
 	case backendKind == config.ModeSOCKSProxy:
 		transport = newSOCKSBackedTransport(upstream, auth)
+	case backendKind == config.ModeSOCKS4Proxy:
+		transport = newSOCKS4BackedTransport(upstream, auth)
 	default:
 		proxyURL := &url.URL{Scheme: "http", Host: upstream}
 		inner := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
@@ -84,11 +89,7 @@ func RunHTTP(ctx context.Context, cfg *config.Config) error {
 	}()
 
 	if upstream != "" {
-		kind := "proxy"
-		if backendKind == config.ModeSOCKSProxy {
-			kind = "socks"
-		}
-		log.Print("http proxy: listening on %s, forwarding via upstream %s %s", addr, kind, upstream)
+		log.Print("http proxy: listening on %s, forwarding via upstream %s %s", addr, proxyKindLabel(backendKind), upstream)
 	} else {
 		log.Print("http proxy: listening on %s", addr)
 	}
@@ -117,6 +118,18 @@ func newSOCKSBackedTransport(upstream string, auth config.ForwardAuthConfig) *ht
 	return t
 }
 
+// newSOCKS4BackedTransport is newSOCKSBackedTransport's SOCKS4/4a
+// counterpart, used when cfg.UpstreamKind == config.ModeSOCKS4Proxy: each
+// dial goes through dialUpstreamSOCKS4's CONNECT instead.
+func newSOCKS4BackedTransport(upstream string, auth config.ForwardAuthConfig) *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	t.DialContext = func(_ context.Context, _, addr string) (net.Conn, error) {
+		return dialUpstreamSOCKS4(upstream, addr, auth)
+	}
+	return t
+}
+
 // handleConnect tunnels an HTTPS (or other TCP) connection through a
 // CONNECT request without decrypting it. When upstream is non-empty, the
 // tunnel is established via an upstream proxy/SOCKS server instead of
@@ -134,6 +147,8 @@ func handleConnect(w http.ResponseWriter, r *http.Request, log *logx.Logger, ups
 		dst, err = net.DialTimeout("tcp", r.Host, 10*time.Second)
 	case backendKind == config.ModeSOCKSProxy:
 		dst, err = dialUpstreamSOCKS(upstream, r.Host, auth)
+	case backendKind == config.ModeSOCKS4Proxy:
+		dst, err = dialUpstreamSOCKS4(upstream, r.Host, auth)
 	default:
 		dst, err = dialUpstreamConnect(upstream, r.Host, auth)
 	}

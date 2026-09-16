@@ -10,8 +10,10 @@ const (
 	ModeForward Mode = iota
 	// ModeHTTPProxy runs an HTTP proxy on Listen.
 	ModeHTTPProxy
-	// ModeSOCKSProxy runs a SOCKS proxy on Listen.
+	// ModeSOCKSProxy runs a SOCKS5 proxy on Listen.
 	ModeSOCKSProxy
+	// ModeSOCKS4Proxy runs a SOCKS4/4a proxy on Listen.
+	ModeSOCKS4Proxy
 	// ModeVersion prints the version and exits; no other fields are populated.
 	ModeVersion
 	// ModeHelp prints usage information and exits; no other fields are populated.
@@ -90,11 +92,13 @@ type MITMConfig struct {
 }
 
 // ForwardAuthConfig is the -F <FORWARD> block: credentials gopr presents
-// to an upstream proxy/SOCKS server when chained via "<host:port>/proxy"
-// or "<host:port>/socks" (see Config.UpstreamAddr). Distinct from
-// ClientTLSConfig/ServerTLSConfig/MITMConfig, which are all TLS-specific;
-// this is plain proxy-protocol authentication (HTTP Basic, SOCKS5
-// username/password), unrelated to encryption.
+// to an upstream proxy/SOCKS server when chained via "<host:port>/proxy",
+// "<host:port>/socks" (SOCKS5), or "<host:port>/socks4" (see
+// Config.UpstreamAddr). Distinct from ClientTLSConfig/ServerTLSConfig/
+// MITMConfig, which are all TLS-specific; this is plain proxy-protocol
+// authentication (HTTP Basic, SOCKS5 username/password, or the SOCKS4
+// USERID field -- Pass is unused there, since SOCKS4 carries no password),
+// unrelated to encryption.
 type ForwardAuthConfig struct {
 	// User and Pass are split from -F -user=<user:pass> on the first ':'.
 	// User is never empty when set (see validation in Parse); Pass may be.
@@ -116,23 +120,27 @@ type Config struct {
 	// UpstreamAddr, when non-empty, chains this proxy to an upstream
 	// proxy/SOCKS server (of the kind named by UpstreamKind) instead of
 	// dialing the client's requested destination directly. Only set when
-	// Mode is ModeHTTPProxy or ModeSOCKSProxy and <target> was given as
-	// "<host:port>/proxy" or "<host:port>/socks"; empty for the bare
-	// "proxy"/"socks" keyword form, which dials directly as before.
+	// Mode is ModeHTTPProxy, ModeSOCKSProxy, or ModeSOCKS4Proxy and
+	// <target> was given as "<host:port>/proxy", "<host:port>/socks",
+	// "<host:port>/socks5", or "<host:port>/socks4"; empty for the bare
+	// "proxy"/"socks"/"socks5"/"socks4" keyword form, which dials directly
+	// as before.
 	UpstreamAddr string
 	// UpstreamKind selects which proxy protocol is used on the "backend"
 	// side of a proxy/socks relay: an HTTP CONNECT (or plain request) when
-	// ModeHTTPProxy, a SOCKS5 CONNECT when ModeSOCKSProxy -- applied both
-	// to UpstreamAddr (which protocol it's chained through) and, when
-	// UpstreamAddr is empty, conceptually to the direct dial (which has no
-	// observable protocol-specific behavior either way). Taken from
-	// <target>'s own "proxy"/"socks" keyword or "<host:port>/proxy"/
-	// "<host:port>/socks" chain suffix, independent of Mode (the
-	// "frontend" wire protocol <listen> speaks to clients). Equal to Mode
-	// unless <listen> carries a differing "/proxy" or "/socks" suffix,
-	// which converts between the two wire protocols -- see SKILL.md's
-	// "Proxy変換". Only meaningful when Mode is ModeHTTPProxy or
-	// ModeSOCKSProxy.
+	// ModeHTTPProxy, a SOCKS5 CONNECT when ModeSOCKSProxy, a SOCKS4/4a
+	// CONNECT when ModeSOCKS4Proxy -- applied both to UpstreamAddr (which
+	// protocol it's chained through) and, when UpstreamAddr is empty,
+	// conceptually to the direct dial (which has no observable
+	// protocol-specific behavior either way). Taken from <target>'s own
+	// "proxy"/"socks"/"socks5"/"socks4" keyword or "<host:port>/proxy"/
+	// "<host:port>/socks"/"<host:port>/socks5"/"<host:port>/socks4" chain
+	// suffix, independent of Mode (the "frontend" wire protocol <listen>
+	// speaks to clients). Equal to Mode unless <listen> carries a
+	// differing "/proxy", "/socks", "/socks5", or "/socks4" suffix, which
+	// converts between the wire protocols -- see SKILL.md's "Proxy変換".
+	// Only meaningful when Mode is ModeHTTPProxy, ModeSOCKSProxy, or
+	// ModeSOCKS4Proxy.
 	UpstreamKind Mode
 	// ForwardAuth holds the -F <FORWARD> block: credentials presented to
 	// the upstream proxy/SOCKS server named by UpstreamAddr (of the

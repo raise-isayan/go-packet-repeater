@@ -206,6 +206,135 @@ func TestSOCKSBackedTransport(t *testing.T) {
 	}
 }
 
+// startFakeSOCKS4UpstreamEcho is startFakeSOCKSUpstreamEcho's SOCKS4/4a
+// counterpart: it accepts any CONNECT, replies "granted", then echoes
+// whatever bytes follow. Used to test handleConnect's
+// backendKind == config.ModeSOCKS4Proxy path.
+func startFakeSOCKS4UpstreamEcho(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if !fakeSOCKS4Connect(conn, "") {
+			return
+		}
+		buf := make([]byte, 4096)
+		n, err := conn.Read(buf)
+		if err != nil {
+			return
+		}
+		conn.Write(buf[:n])
+	}()
+
+	return ln.Addr().String()
+}
+
+// TestHandleConnectBackendKindSOCKS4 exercises RunHTTP's frontend/backend
+// conversion (SKILL.md "Proxy変換") for a SOCKS4 backend: an HTTP-proxy
+// client CONNECTs to handleConnect as always, but
+// backendKind == config.ModeSOCKS4Proxy routes the tunnel through an
+// upstream SOCKS4/4a server (dialUpstreamSOCKS4) instead, proven end-to-end
+// by round-tripping real bytes through the whole chain.
+func TestHandleConnectBackendKindSOCKS4(t *testing.T) {
+	upstream := startFakeSOCKS4UpstreamEcho(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handleConnect(w, r, logx.New(0, false), upstream, config.ModeSOCKS4Proxy, config.ForwardAuthConfig{})
+	}))
+	defer srv.Close()
+
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	fmt.Fprintf(conn, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(conn, buf); err != nil {
+		t.Fatal(err)
+	}
+	if string(buf) != "ping" {
+		t.Fatalf("echoed = %q, want %q", buf, "ping")
+	}
+}
+
+// startFakeSOCKS4UpstreamHTTP is startFakeSOCKSUpstreamHTTP's SOCKS4/4a
+// counterpart, used to test newSOCKS4BackedTransport.
+func startFakeSOCKS4UpstreamHTTP(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if !fakeSOCKS4Connect(conn, "") {
+			return
+		}
+		req, err := http.ReadRequest(bufio.NewReader(conn))
+		if err != nil {
+			return
+		}
+		req.Body.Close()
+		conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"))
+	}()
+
+	return ln.Addr().String()
+}
+
+// TestSOCKS4BackedTransport confirms newSOCKS4BackedTransport actually
+// routes through the given upstream SOCKS4/4a server rather than dialing
+// directly: example.com is unreachable in the test sandbox, so a real HTTP
+// round trip only succeeds by going through startFakeSOCKS4UpstreamHTTP.
+func TestSOCKS4BackedTransport(t *testing.T) {
+	upstream := startFakeSOCKS4UpstreamHTTP(t)
+	transport := newSOCKS4BackedTransport(upstream, config.ForwardAuthConfig{})
+
+	req, err := http.NewRequest(http.MethodGet, "http://example.com/path", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if string(body) != "ok" {
+		t.Fatalf("body = %q, want %q", body, "ok")
+	}
+}
+
 // digestChallengeResponse is a canned 407 response offering Digest auth,
 // with Connection: close so the client's retry lands on a fresh connection
 // (as a real upstream typically does after rejecting the first attempt).

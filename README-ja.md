@@ -8,7 +8,7 @@ Language/[English](README.md)
 
 * 指定したポートで待ち受け、指定した宛先へ通信を中継する。
 * 中継の途中でTLSの終端・開始(相互TLS/mTLS含む)を行う。
-* 簡易HTTPプロキシおよびSOCKS5プロキシとしての機能
+* 簡易HTTPプロキシおよびSOCKS5/SOCKS4プロキシとしての機能
 
 ## 特徴
 
@@ -17,7 +17,7 @@ Language/[English](README.md)
 - **`-M -signca=`によるMITM型TLS終端**: 秘密鍵込みのCAから、接続ごとに(SNIまたは`-servername=`で決まる)ホスト名向けのサーバ証明書をその場で生成して終端する。
 - **両側で独立した証明書**: 同一リレーでTLS終端・開始の両方を行う場合、`-Q`(target側)と`-Z`/`-M`(listen側)でそれぞれ別々の証明書を指定できる。
 - **IPv4・IPv6・ホスト名**によるアドレス指定が可能。listen側はポート番号のみの省略記法にも対応(`8888` → `0.0.0.0:8888`)。
-- 転送の代わりに動作する**HTTPプロキシ**・**SOCKS5プロキシ**モード。上位へチェーンする場合は**`-F -user=`による認証**にも対応。さらに**`listen`側の`/proxy`/`/socks`サフィックスによる両プロトコル間の変換**にも対応(例: クライアントにはSOCKSとして待受けつつ、実際のダイヤル(直接またはチェーン先)はHTTPプロキシとして行う、あるいはその逆)。
+- 転送の代わりに動作する**HTTPプロキシ**・**SOCKS5プロキシ**・**SOCKS4/4aプロキシ**モード(`socks`は`socks5`のエイリアス)。上位へチェーンする場合は**`-F -user=`による認証**にも対応(SOCKS4上位へはuser部分のみをUSERIDフィールドとして送信)。さらに**`listen`側の`/proxy`/`/socks`/`/socks4`サフィックスによる各プロトコル間の変換**にも対応(例: クライアントにはSOCKS5として待受けつつ、実際のダイヤル(直接またはチェーン先)はHTTPプロキシやSOCKS4サーバーとして行う、あるいはその逆・任意の組み合わせ)。
 - `--` 区切りで**1回の起動に複数のターゲットを指定**し、単一プロセス内で並行動作させることが可能。
 - 証明書の検証をスキップする**`-verify=0`**(`-Q`/`-Z`/`-M`配下。自己署名証明書でのテストなどに)。
 - **段階式デバッグログ(`-d`/`-dd`/`-ddd`)**と、通信内容そのものをダンプする**`-v`**。
@@ -48,15 +48,18 @@ gopr [option] <target> <listen>
 <target>                  ; 通常は <host:port>[/TCP|UDP][/SSL]。他に以下の
                           ; 2形式があり、転送の代わりにproxy/socksモードを
                           ; 選択する(後述「proxy / socksモード」参照)
-  [proxy | socks]         ; 転送の代わりに<listen>をHTTPプロキシまたは
-                          ; SOCKS5プロキシとして動作させ、各クライアントの
-                          ; 要求先へ直接ダイヤルする。-Q/-Z/-M とは併用不可。
-                          ; <listen>側にも独自の"/proxy"/"/socks"サフィックス
+  [proxy | socks |        ; 転送の代わりに<listen>をHTTPプロキシまたは
+   socks5 | socks4]       ; SOCKSプロキシ(SOCKS5、または"socks4"で
+                          ; SOCKS4/4a。"socks"は"socks5"のエイリアス)として
+                          ; 動作させ、各クライアントの要求先へ直接ダイヤル
+                          ; する。-Q/-Z/-M とは併用不可。<listen>側にも
+                          ; 独自の"/proxy"/"/socks"/"/socks4"サフィックス
                           ; を付与できる(後述「フロントエンド/バックエンド変換」参照)。
                           ; それ以外のサフィックス(/TCP/UDP/SSL)は不可。
   [<host:port>/proxy]     ; 同様だが、直接ダイヤルせず<host:port>の上位
-  [<host:port>/socks]     ; HTTPプロキシ/SOCKSサーバーへ中継する。上位への
-                          ; TLS接続は未対応。認証は下記-F参照。
+  [<host:port>/socks]     ; HTTPプロキシ/SOCKS5サーバー/SOCKS4サーバーへ
+  [<host:port>/socks4]    ; 中継する。上位へのTLS接続は未対応。認証は下記
+                          ; -F参照。
 
 [option]
   [-Q <SSL>]              ; SSL client option: targetへのTLS/DTLS開始。
@@ -70,10 +73,10 @@ gopr [option] <target> <listen>
                           ; -Z とは併用不可。
   [-F <FORWARD>]          ; forward-proxy auth option: 上位プロキシ/SOCKS
                           ; サーバーへ提示する認証情報。上位チェーン形式
-                          ; (<host:port>/proxy または <host:port>/socks)
-                          ; が必須で、キーワード単独形式では使えない。
-                          ; -Q/-Z/-Mとは無関係(TLSではなく素のプロキシ
-                          ; プロトコル認証)。
+                          ; (<host:port>/proxy、<host:port>/socks、または
+                          ; <host:port>/socks4)が必須で、キーワード単独
+                          ; 形式では使えない。-Q/-Z/-Mとは無関係(TLSでは
+                          ; なく素のプロキシプロトコル認証)。
   [-d | -dd | -ddd]      ; debug output (each extra d prints)
   [-v]                   ; dump relayed data content to stderr
   [-help]                ; show help
@@ -98,9 +101,10 @@ gopr [option] <target> <listen>
 
 <FORWARD>                 ; -Fのサブオプション
   [-user=<user:pass>]     ; 上位プロキシ/SOCKSサーバーへ提示する認証情報
-                          ; (HTTP Basic認証、またはSOCKS5ユーザー名/パスワード
-                          ; サブネゴシエーション)。-F使用時は必須で、userは
-                          ; 空文字不可。
+                          ; (HTTP Basic認証、SOCKS5ユーザー名/パスワード
+                          ; サブネゴシエーション、または上位がSOCKS4の場合は
+                          ; user部分のみをUSERIDフィールドとして送信
+                          ; -F使用時は必須で、userは空文字不可。
 ```
 
 - 位置引数は常に `<target>` → `<listen>` の順(転送先が先、待受アドレスが後)。
@@ -228,14 +232,20 @@ gopr -Q -key=/client/client.key -cert=/client/client.pem -ca=/server/ca.pem \
 # HTTPプロキシとして8888番で待受
 gopr proxy 8888
 
-# SOCKS5プロキシとして8888番で待受
+# SOCKS5プロキシとして8888番で待受("socks5"でも同じ)
 gopr socks 8888
+
+# SOCKS4/4aプロキシとして8888番で待受
+gopr socks4 8888
 
 # HTTPプロキシとして8888番で待受け、上位のHTTPプロキシ(192.0.2.11:7777)へ転送
 gopr 192.0.2.11:7777/proxy 8888
 
-# SOCKS5プロキシとして8888番で待受け、上位のSOCKSプロキシ(192.0.2.11:7777)へ転送
+# SOCKS5プロキシとして8888番で待受け、上位のSOCKS5プロキシ(192.0.2.11:7777)へ転送
 gopr 192.0.2.11:7777/socks 8888
+
+# SOCKS4プロキシとして8888番で待受け、上位のSOCKS4サーバー(192.0.2.11:7777)へ転送
+gopr 192.0.2.11:7777/socks4 8888
 
 # HTTPプロキシとして8888番で待受け、認証が必要な上位HTTPプロキシへ転送
 gopr -F -user=alice:s3cret 192.0.2.11:7777/proxy 8888
@@ -248,6 +258,12 @@ gopr 192.0.2.11:7777/socks 8888/proxy
 
 # SOCKS5プロキシとして8888番で待受け、上位のHTTPプロキシへチェーン(フロントエンド/バックエンド変換)
 gopr 192.0.2.11:7777/proxy 8888/socks
+
+# SOCKS5プロキシとして8888番で待受け、上位のSOCKS4サーバーへチェーン(SOCKS5⇔SOCKS4変換)
+gopr 192.0.2.11:7777/socks4 8888/socks5
+
+# SOCKS4プロキシとして8888番で待受け、上位のSOCKS5サーバーへチェーン(SOCKS4⇔SOCKS5変換)
+gopr 192.0.2.11:7777/socks5 8888/socks4
 
 # 1プロセスで2つの転送を同時に実行(上記「複数ターゲットの指定」参照)
 gopr 192.0.2.11:7777 8888 -- 192.0.2.11:5555 6666
@@ -269,8 +285,8 @@ gopr -version
 | `-verify=<value>`(`-Q`/`-Z`/`-M`配下) | `verify=0`: `-Q`では接続先証明書を検証しない。`-Z`/`-M`ではクライアント証明書は要求するが`-ca=`での検証をしない | 任意、省略時は検証する |
 | `-signca=<path>`(`-M`配下) | 証明書+秘密鍵を含むCA。接続ごとにリーフ証明書を動的生成 | `-M`使用時は必須 |
 | `-servername=<value>`(`-M`配下) | 生成する証明書のホスト名。省略時は接続ごとのSNIを使う | `-signca=`使用時のみ有効 |
-| `-F` | forward-proxy authブロックを開始: 上位プロキシ/SOCKSサーバーへの認証情報 | 任意。上位チェーン形式(`<host:port>/proxy`または`<host:port>/socks`)が必須 |
-| `-user=<user:pass>`(`-F`配下) | 上位プロキシ/SOCKSサーバーへ提示するユーザー名/パスワード | `-F`使用時は必須。userは空文字不可 |
+| `-F` | forward-proxy authブロックを開始: 上位プロキシ/SOCKSサーバーへの認証情報 | 任意。上位チェーン形式(`<host:port>/proxy`、`<host:port>/socks`、または`<host:port>/socks4`)が必須 |
+| `-user=<user:pass>`(`-F`配下) | 上位プロキシ/SOCKSサーバーへ提示するユーザー名/パスワード(SOCKS4上位へはuser部分のみをUSERIDとして送信) | `-F`使用時は必須。userは空文字不可 |
 | `-d` / `-dd` / `-ddd` | デバッグ出力(段階的に詳細化。`-d`=接続ライフサイクル、`-dd`=+接続詳細・バイト数、`-ddd`=+チャンク/パケット単位トレース) | 任意、省略時はエラーのみ |
 | `-v` | target/listen間の通信内容そのものをstderrへダンプ(`-d`とは独立) | 任意 |
 | `-help` | ヘルプを表示して終了 | — |
@@ -278,29 +294,34 @@ gopr -version
 
 ## proxy / socksモード
 
-`target` の値が、ポートを伴わない単独のリテラル `proxy` または `socks`(大文字・小文字は統一されていれば可、例: `PROXY`)と完全一致する場合、`listen` はそれぞれHTTPプロキシ・SOCKS5プロキシの待受アドレスとして扱われ、通常の転送処理は行われない。
-これらのモードは `-Q`/`-Z`/`-M`(およびそのサブオプション)や `/tcp`/`/udp`/`/ssl` サフィックスとは併用できない(`-d`/`-dd`/`-ddd`/`-v` は併用可)。`listen` 側は独自に `/proxy`,`/socks` サフィックスを付与できる — 後述「フロントエンド/バックエンド変換」を参照。
+`target` の値が、ポートを伴わない単独のリテラル `proxy`・`socks`・`socks5`・`socks4`(大文字・小文字は統一されていれば可、例: `PROXY`)と完全一致する場合、`listen` はそれぞれHTTPプロキシ・SOCKS5プロキシ・SOCKS4/4aプロキシの待受アドレスとして扱われ、通常の転送処理は行われない。`socks` は `socks5` のエイリアス(SOCKS4対応前はSOCKS5がgopr唯一のSOCKSバージョンだったため)。
+これらのモードは `-Q`/`-Z`/`-M`(およびそのサブオプション)や `/tcp`/`/udp`/`/ssl` サフィックスとは併用できない(`-d`/`-dd`/`-ddd`/`-v` は併用可)。`listen` 側は独自に `/proxy`・`/socks`・`/socks4` サフィックスを付与できる — 後述「フロントエンド/バックエンド変換」を参照。
 
-### 上位プロキシへのチェーン(`<host:port>/proxy`, `<host:port>/socks`)
+SOCKS4(および広く実装されているホスト名拡張SOCKS4A)にはメソッドネゴシエーションのフェーズも実質的な認証も無く、gopr自身のSOCKS4フロントエンドは受け取ったUSERIDフィールドを読み捨てるだけである。アドレス指定はIPv4のみに加え、SOCKS4Aの慣習によるホスト名指定に対応する。IPv6宛先はSOCKS4/4aで表現する手段が無いため拒否される。
 
-`target` を `<host:port>/proxy` または `<host:port>/socks` の形で指定すると、`listen` で受けた接続を直接宛先へダイヤルせず、指定した上位プロキシ/上位SOCKSサーバー経由で中継する。`listen`側に明示的な`/proxy`/`/socks`サフィックスがなければ、待受モードは上位の種別と常に同じになる(`/proxy` は上位もHTTPプロキシ、`/socks` は上位もSOCKSサーバー)。`listen`側に異なるサフィックスを付与すると、両プロトコル間の変換になる — 後述「フロントエンド/バックエンド変換」を参照。
+### 上位プロキシへのチェーン(`<host:port>/proxy`, `<host:port>/socks`, `<host:port>/socks4`)
+
+`target` を `<host:port>/proxy`、`<host:port>/socks`、または `<host:port>/socks4` の形で指定すると、`listen` で受けた接続を直接宛先へダイヤルせず、指定した上位プロキシ/上位SOCKS5/上位SOCKS4サーバー経由で中継する。`listen`側に明示的な`/proxy`/`/socks`/`/socks4`サフィックスがなければ、待受モードは上位の種別と常に同じになる(`/proxy` は上位もHTTPプロキシ、`/socks` は上位もSOCKS5サーバー、`/socks4` は上位もSOCKS4サーバー)。`listen`側に異なるサフィックスを付与すると、プロトコル間の変換になる — 後述「フロントエンド/バックエンド変換」を参照。
 
 ```bash
 # HTTPプロキシとして8888番で待受け、上位のHTTPプロキシ(192.0.2.11:7777)へ転送
 gopr 192.0.2.11:7777/proxy 8888
 
-# SOCKS5プロキシとして8888番で待受け、上位のSOCKSプロキシ(192.0.2.11:7777)へ転送
+# SOCKS5プロキシとして8888番で待受け、上位のSOCKS5プロキシ(192.0.2.11:7777)へ転送
 gopr 192.0.2.11:7777/socks 8888
+
+# SOCKS4プロキシとして8888番で待受け、上位のSOCKS4サーバー(192.0.2.11:7777)へ転送
+gopr 192.0.2.11:7777/socks4 8888
 ```
 
 - `<host:port>` は通常の`target`と同様に必ずポートを含む(IPv4/IPv6/ホスト名いずれも可)。
-- 単独の`proxy`/`socks`キーワード(上位なし・直接ダイヤル)と同じ制約が適用される: `-Q`/`-Z`/`-M`(およびそのサブオプション)や `/tcp`/`/udp`/`/ssl` との併用は不可、`-d`/`-dd`/`-ddd`/`-v`は併用可。
+- 単独の`proxy`/`socks`/`socks4`キーワード(上位なし・直接ダイヤル)と同じ制約が適用される: `-Q`/`-Z`/`-M`(およびそのサブオプション)や `/tcp`/`/udp`/`/ssl` との併用は不可、`-d`/`-dd`/`-ddd`/`-v`は併用可。
 - 上位への接続のTLS化(HTTPSプロキシ経由でのチェーン)は現時点では未対応。上位への接続は常に平文。
-- SOCKSは現行実装と同様CONNECTのみ対応(BIND・UDP ASSOCIATE非対応)。上位への転送でもこの制約は変わらない。
+- SOCKS5/SOCKS4は現行実装と同様CONNECTのみ対応(BIND・UDP ASSOCIATE非対応)。上位への転送でもこの制約は変わらない。SOCKS4/4aチェーンでは、宛先がIPv4リテラルでない場合はローカルで解決せずSOCKS4A形式でホスト名をそのまま送る(DNS解決は上位サーバー側に委ねる)。IPv6宛先はSOCKS4/4aで表現できないため、上位がSOCKS4のチェーンでは拒否される。
 
-### フロントエンド/バックエンド変換(`listen`の`/proxy`・`/socks`サフィックス)
+### フロントエンド/バックエンド変換(`listen`の`/proxy`・`/socks`・`/socks4`サフィックス)
 
-`listen`側にも`/proxy`または`/socks`サフィックスを1つだけ付与できる。これはクライアントに対して待受ける側(フロントエンド)のワイヤプロトコルを指定するもので、`target`側が指定する実際にダイヤルする際のプロトコル(バックエンド: 直接ダイヤル、または`<host:port>/proxy`,`<host:port>/socks`による上位チェーン)とは独立に選べる。両者が一致する場合(`listen`側のサフィックスを省略した場合を含む)は今までどおりの挙動と変わらず、一致しない場合はHTTPプロキシ⇔SOCKSプロキシ間のワイヤプロトコル変換として働く。
+`listen`側にも`/proxy`・`/socks`・`/socks4`サフィックスを1つだけ付与できる。これはクライアントに対して待受ける側(フロントエンド)のワイヤプロトコルを指定するもので、`target`側が指定する実際にダイヤルする際のプロトコル(バックエンド: 直接ダイヤル、または`<host:port>/proxy`・`<host:port>/socks`・`<host:port>/socks4`による上位チェーン)とは独立に選べる。両者が一致する場合(`listen`側のサフィックスを省略した場合を含む)は今までどおりの挙動と変わらず、一致しない場合はHTTPプロキシ・SOCKS5・SOCKS4の三者間のワイヤプロトコル変換として働く。
 
 ```bash
 gopr socks 8888/proxy                   # HTTPプロキシとして8888番で待受、直接ダイヤル
@@ -309,16 +330,19 @@ gopr proxy 8888/socks                   # SOCKS5プロキシとして8888番で�
 gopr proxy 8888/proxy                   # 以下と同じ: gopr proxy 8888
 gopr socks 8888/socks                   # 以下と同じ: gopr socks 8888
 
-gopr 192.0.2.11:7777/socks 8888/proxy   # HTTPプロキシとして8888番で待受、上位のSOCKS(192.0.2.11:7777)へチェーン
+gopr 192.0.2.11:7777/socks 8888/proxy   # HTTPプロキシとして8888番で待受、上位のSOCKS5(192.0.2.11:7777)へチェーン
 gopr 192.0.2.11:7777/proxy 8888/socks   # SOCKS5プロキシとして8888番で待受、上位のHTTPプロキシ(192.0.2.11:7777)へチェーン
+
+gopr 192.0.2.11:7777/socks4 8888/socks5  # SOCKS5プロキシとして8888番で待受、上位のSOCKS4(192.0.2.11:7777)へチェーン(SOCKS5⇔SOCKS4変換)
+gopr 192.0.2.11:7777/socks5 8888/socks4  # SOCKS4プロキシとして8888番で待受、上位のSOCKS5(192.0.2.11:7777)へチェーン(SOCKS4⇔SOCKS5変換)
 ```
 
-- `target`は通常のproxy/socks形式(単独キーワード、または`<host:port>/proxy`,`<host:port>/socks`)のいずれかである必要がある。`listen`側の`/proxy`/`/socks`サフィックスはそれらと組み合わせた場合のみ認識され、`/tcp`/`/udp`/`/ssl`とは併用できない。
-- 大文字・小文字ポリシーは`proxy`/`socks`キーワードと同様: `listen`側のサフィックスはトークン単位で全て大文字または全て小文字とし、`target`側の大文字/小文字とは独立している。
-- CONNECTトンネル要求(HTTP CONNECTまたはSOCKS CONNECT)はフロントエンドのプロトコルで受け取り、バックエンドのプロトコル(直接ダイヤル、またはHTTP CONNECTチェーンかSOCKS5 CONNECTチェーン)で宛先へ接続したうえで、以降は復号せずそのままバイト列を中継する。
-- バックエンドがSOCKSにチェーンされたHTTPプロキシのフロントエンドで、CONNECT以外の平文HTTPリクエストを受け取った場合でも、拒否せずそのまま転送する。SOCKS自体はCONNECT相当のトンネルしか表現できないため、宛先へのトンネル(直接またはSOCKS5経由)を確立したうえで、そのトンネル上にHTTPリクエストをそのまま書き込む。
-- SOCKSのフロントエンドはもとよりCONNECT相当のリクエストしか送ってこないため、バックエンドが`proxy`種別でも`socks`種別でも挙動に差は生まれない — 同じ宛先へ到達する手段(HTTP CONNECTかSOCKS5 CONNECTか)が異なるだけである。
-- `-F -user=`はバックエンドの種別(`target`側)に対して認証し、フロントエンドとは無関係。
+- `target`は通常のproxy/socks形式(単独キーワード、または`<host:port>/proxy`・`<host:port>/socks`・`<host:port>/socks4`)のいずれかである必要がある。`listen`側の`/proxy`/`/socks`/`/socks4`サフィックスはそれらと組み合わせた場合のみ認識され、`/tcp`/`/udp`/`/ssl`とは併用できない。
+- 大文字・小文字ポリシーは`proxy`/`socks`/`socks4`キーワードと同様: `listen`側のサフィックスはトークン単位で全て大文字または全て小文字とし、`target`側の大文字/小文字とは独立している。
+- CONNECTトンネル要求(HTTP CONNECTまたはSOCKS CONNECT)はフロントエンドのプロトコルで受け取り、バックエンドのプロトコル(直接ダイヤル、またはHTTP CONNECTチェーン、SOCKS5 CONNECTチェーン、SOCKS4/4a CONNECTチェーンのいずれか)で宛先へ接続したうえで、以降は復号せずそのままバイト列を中継する。
+- バックエンドがSOCKSにチェーンされたHTTPプロキシのフロントエンドで、CONNECT以外の平文HTTPリクエストを受け取った場合でも、拒否せずそのまま転送する。SOCKS自体はCONNECT相当のトンネルしか表現できないため、宛先へのトンネル(直接またはSOCKS経由)を確立したうえで、そのトンネル上にHTTPリクエストをそのまま書き込む。
+- SOCKS5またはSOCKS4のフロントエンドはもとよりCONNECT相当のリクエストしか送ってこないため、バックエンドが`proxy`種別でも、あるいはフロントエンドと異なるSOCKSバージョンでも挙動に差は生まれない — 同じ宛先へ到達する手段(HTTP CONNECT、SOCKS5 CONNECT、SOCKS4/4a CONNECTのいずれか)が異なるだけである。SOCKS4フロントエンドをSOCKS5バックエンドへ変換しても、要求できる宛先はSOCKS4クライアントが本来指定できる範囲(IPv4またはホスト名)のままである。
+- `-F -user=`はバックエンドの種別(`target`側)に対して認証し、フロントエンドとは無関係。SOCKS4バックエンドへはuser部分のみがUSERIDとして送られる。
 
 ### 上位プロキシへの認証(`-F -user=`)
 
@@ -327,10 +351,11 @@ gopr 192.0.2.11:7777/proxy 8888/socks   # SOCKS5プロキシとして8888番で�
 ```bash
 gopr -F -user=alice:s3cret 192.0.2.11:7777/proxy 8888
 gopr -F -user=alice:s3cret 192.0.2.11:7777/socks 8888
+gopr -F -user=alice:s3cret 192.0.2.11:7777/socks4 8888
 ```
 
-- `-F`は上位チェーン形式(`<host:port>/proxy`または`<host:port>/socks`)でのみ有効。単独の`proxy`/`socks`キーワード(上位なし)や通常の転送モードと組み合わせるとエラーになる。
-- 上位がHTTPプロキシの場合、まずHTTP Basic認証の`Proxy-Authorization`ヘッダーとして送信される。上位が`407 Proxy Authentication Required`を`Proxy-Authenticate: Digest`付きで返した場合は、そのチャレンジからDigest認証(RFC 2617、`qop=auth`、アルゴリズムは`MD5`/`MD5-sess`)のレスポンスを計算し、`Proxy-Authorization: Digest`で1回だけ再試行する。上位がSOCKSサーバーの場合は、SOCKS5ユーザー名/パスワードサブネゴシエーション(RFC 1929)で送信される(SOCKS5にDigest相当の仕組みは無い)。
+- `-F`は上位チェーン形式(`<host:port>/proxy`、`<host:port>/socks`、または`<host:port>/socks4`)でのみ有効。単独の`proxy`/`socks`/`socks4`キーワード(上位なし)や通常の転送モードと組み合わせるとエラーになる。
+- 上位がHTTPプロキシの場合、まずHTTP Basic認証の`Proxy-Authorization`ヘッダーとして送信される。上位が`407 Proxy Authentication Required`を`Proxy-Authenticate: Digest`付きで返した場合は、そのチャレンジからDigest認証(RFC 2617、`qop=auth`、アルゴリズムは`MD5`/`MD5-sess`)のレスポンスを計算し、`Proxy-Authorization: Digest`で1回だけ再試行する。上位がSOCKS5サーバーの場合は、ユーザー名/パスワードサブネゴシエーション(RFC 1929)で送信される(SOCKS5にDigest相当の仕組みは無い)。上位がSOCKS4サーバーの場合は、CONNECT要求のUSERIDフィールドにuserのみを平文で乗せる。
 - `-F`は`-Q`/`-Z`/`-M`とは意図的に別系統にしてある: これらはTLS専用オプションだが、`-F`はTLSとは無関係な素のプロキシプロトコル認証である。`-F`は上位(target側)への認証専用で、gopr自身が待ち受けるプロキシへ接続してくるクライアント側の認証は現時点では未対応。
 - `user`は空文字不可。`pass`は空でもよい(`-user=alice:`)。パスワードに`:`を含めても問題ない — `-user=`内で区切りとして扱われるのは最初の`:`のみ。
 

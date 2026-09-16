@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bufio"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -179,7 +180,7 @@ func TestHandleSOCKSConnBackendKindProxy(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		handleSOCKSConn(server, logx.New(0, false), upstream, config.ModeHTTPProxy, config.ForwardAuthConfig{})
+		handleSOCKSConn(server, logx.New(0, false), socksVersion5, upstream, config.ModeHTTPProxy, config.ForwardAuthConfig{})
 		close(done)
 	}()
 
@@ -261,4 +262,260 @@ func TestDialUpstreamSOCKSAuth(t *testing.T) {
 			t.Fatal("expected error for over-length username")
 		}
 	})
+}
+
+// fakeSOCKS4Connect drives the server side of one SOCKS4/4a CONNECT request
+// on conn. Unlike SOCKS5 (fakeSOCKSHandshakeAndConnect), SOCKS4 has no
+// separate method-negotiation phase: the request is the first and only
+// message before the reply. wantUser, if non-empty, is checked against the
+// USERID field dialUpstreamSOCKS4 sends; a mismatch replies "rejected" and
+// returns false. Reuses the package's own socksReadNullTerminated for the
+// USERID/DSTDOMAIN fields, matching socksReadRequest4's own parsing.
+func fakeSOCKS4Connect(conn net.Conn, wantUser string) bool {
+	hdr := make([]byte, 8) // VN CD DSTPORT(2) DSTIP(4)
+	if _, err := io.ReadFull(conn, hdr); err != nil {
+		return false
+	}
+	if hdr[0] != socksVersion4 || hdr[1] != socks4CmdConnect {
+		return false
+	}
+	userid, err := socksReadNullTerminated(conn)
+	if err != nil {
+		return false
+	}
+	if wantUser != "" && string(userid) != wantUser {
+		conn.Write([]byte{0, socks4ReplyRejected, 0, 0, 0, 0, 0, 0})
+		return false
+	}
+	ip := hdr[4:8]
+	if ip[0] == 0 && ip[1] == 0 && ip[2] == 0 && ip[3] != 0 {
+		if _, err := socksReadNullTerminated(conn); err != nil { // DSTDOMAIN
+			return false
+		}
+	}
+	_, err = conn.Write([]byte{0, socks4ReplyGranted, 0, 0, 0, 0, 0, 0})
+	return err == nil
+}
+
+// startFakeSOCKS4Upstream runs a minimal SOCKS4/4a server for one connection
+// (see fakeSOCKS4Connect) and closes once it has replied to the CONNECT.
+func startFakeSOCKS4Upstream(t *testing.T, wantUser string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		fakeSOCKS4Connect(conn, wantUser)
+	}()
+
+	return ln.Addr().String()
+}
+
+func TestDialUpstreamSOCKS4(t *testing.T) {
+	t.Run("successful CONNECT to an IPv4 target", func(t *testing.T) {
+		addr := startFakeSOCKS4Upstream(t, "")
+		conn, err := dialUpstreamSOCKS4(addr, "192.0.2.1:80", config.ForwardAuthConfig{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		conn.Close()
+	})
+
+	t.Run("successful CONNECT to a domain target uses SOCKS4A", func(t *testing.T) {
+		addr := startFakeSOCKS4Upstream(t, "")
+		conn, err := dialUpstreamSOCKS4(addr, "example.com:80", config.ForwardAuthConfig{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		conn.Close()
+	})
+
+	t.Run("USERID is presented from -F -user=, password ignored", func(t *testing.T) {
+		addr := startFakeSOCKS4Upstream(t, "alice")
+		conn, err := dialUpstreamSOCKS4(addr, "192.0.2.1:80", config.ForwardAuthConfig{User: "alice", Pass: "ignored"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		conn.Close()
+	})
+
+	t.Run("rejected USERID is an error", func(t *testing.T) {
+		addr := startFakeSOCKS4Upstream(t, "alice")
+		if _, err := dialUpstreamSOCKS4(addr, "192.0.2.1:80", config.ForwardAuthConfig{User: "bob"}); err == nil {
+			t.Fatal("expected error for rejected USERID")
+		}
+	})
+
+	t.Run("IPv6 target is rejected before dialing", func(t *testing.T) {
+		if _, err := dialUpstreamSOCKS4("127.0.0.1:1", "[2001:db8::1]:80", config.ForwardAuthConfig{}); err == nil {
+			t.Fatal("expected error for IPv6 target (unrepresentable in SOCKS4/4a)")
+		}
+	})
+
+	t.Run("over-length username is rejected before dialing", func(t *testing.T) {
+		longUser := strings.Repeat("a", 256)
+		if _, err := dialUpstreamSOCKS4("127.0.0.1:1", "192.0.2.1:80", config.ForwardAuthConfig{User: longUser}); err == nil {
+			t.Fatal("expected error for over-length username")
+		}
+	})
+}
+
+// socks4Request builds a raw SOCKS4/4a CONNECT request for host:port, using
+// the SOCKS4A "invalid address" convention (DSTIP=0.0.0.1 + DSTDOMAIN) when
+// host isn't a literal IPv4 address, exactly as a real SOCKS4A client would.
+func socks4Request(host string, port uint16) []byte {
+	req := []byte{socksVersion4, socks4CmdConnect, byte(port >> 8), byte(port)}
+	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
+		req = append(req, ip.To4()...)
+		req = append(req, 0x00) // empty USERID
+		return req
+	}
+	req = append(req, 0, 0, 0, 1, 0x00) // DSTIP=0.0.0.1, empty USERID
+	req = append(req, host...)
+	req = append(req, 0x00)
+	return req
+}
+
+// TestHandleSOCKSConnSOCKS4Direct exercises handleSOCKSConn's SOCKS4/4a
+// frontend end-to-end (no upstream chaining): a real SOCKS4A CONNECT
+// request is sent over a net.Pipe, and the destination is a real TCP
+// listener so the whole path -- request parsing, direct dial, "request
+// granted" reply, and bidirectional relay -- is proven with actual bytes.
+func TestHandleSOCKSConnSOCKS4Direct(t *testing.T) {
+	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echoLn.Close()
+	go func() {
+		conn, err := echoLn.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		io.Copy(conn, conn)
+	}()
+	_, portStr, _ := net.SplitHostPort(echoLn.Addr().String())
+	var port uint16
+	fmt.Sscanf(portStr, "%d", &port)
+
+	client, server := net.Pipe()
+	defer client.Close()
+
+	done := make(chan struct{})
+	go func() {
+		handleSOCKSConn(server, logx.New(0, false), socksVersion4, "", config.ModeSOCKS4Proxy, config.ForwardAuthConfig{})
+		close(done)
+	}()
+
+	if _, err := client.Write(socks4Request("127.0.0.1", port)); err != nil {
+		t.Fatal(err)
+	}
+	reply := make([]byte, 8)
+	if _, err := io.ReadFull(client, reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply[1] != socks4ReplyGranted {
+		t.Fatalf("SOCKS4 reply CD = %d, want %d (granted)", reply[1], socks4ReplyGranted)
+	}
+
+	if _, err := client.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(client, buf); err != nil {
+		t.Fatal(err)
+	}
+	if string(buf) != "ping" {
+		t.Fatalf("echoed = %q, want %q", buf, "ping")
+	}
+
+	client.Close()
+	<-done
+}
+
+// TestHandleSOCKSConnSOCKS4ToSOCKS5 exercises the SOCKS4-frontend/SOCKS5-
+// backend conversion from SKILL.md's "Proxy変換": "gopr 127.0.0.1:1080/socks5
+// 8888/socks4" -- a client speaking SOCKS4 talks to handleSOCKSConn, whose
+// CONNECT is relayed to an upstream SOCKS5 server via dialUpstreamSOCKS.
+func TestHandleSOCKSConnSOCKS4ToSOCKS5(t *testing.T) {
+	upstream := startFakeSOCKSUpstream(t, "", "", true)
+
+	client, server := net.Pipe()
+	defer client.Close()
+
+	done := make(chan struct{})
+	go func() {
+		handleSOCKSConn(server, logx.New(0, false), socksVersion4, upstream, config.ModeSOCKSProxy, config.ForwardAuthConfig{})
+		close(done)
+	}()
+
+	if _, err := client.Write(socks4Request("example.com", 443)); err != nil {
+		t.Fatal(err)
+	}
+	reply := make([]byte, 8)
+	if _, err := io.ReadFull(client, reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply[1] != socks4ReplyGranted {
+		t.Fatalf("SOCKS4 reply CD = %d, want %d (granted)", reply[1], socks4ReplyGranted)
+	}
+
+	client.Close()
+	<-done
+}
+
+// TestHandleSOCKSConnSOCKS5ToSOCKS4 is TestHandleSOCKSConnSOCKS4ToSOCKS5's
+// mirror image: "gopr 127.0.0.1:1080/socks4 8888/socks5" -- a client
+// speaking SOCKS5 talks to handleSOCKSConn, whose CONNECT is relayed to an
+// upstream SOCKS4/4a server via dialUpstreamSOCKS4.
+func TestHandleSOCKSConnSOCKS5ToSOCKS4(t *testing.T) {
+	upstream := startFakeSOCKS4Upstream(t, "")
+
+	client, server := net.Pipe()
+	defer client.Close()
+
+	done := make(chan struct{})
+	go func() {
+		handleSOCKSConn(server, logx.New(0, false), socksVersion5, upstream, config.ModeSOCKS4Proxy, config.ForwardAuthConfig{})
+		close(done)
+	}()
+
+	if _, err := client.Write([]byte{socksVersion5, 1, socksAuthNone}); err != nil {
+		t.Fatal(err)
+	}
+	greet := make([]byte, 2)
+	if _, err := io.ReadFull(client, greet); err != nil {
+		t.Fatal(err)
+	}
+	if greet[0] != socksVersion5 || greet[1] != socksAuthNone {
+		t.Fatalf("greeting reply = %v, want [5 0]", greet)
+	}
+
+	host := "example.com"
+	req := []byte{socksVersion5, socksCmdConnect, 0x00, socksAtypDomain, byte(len(host))}
+	req = append(req, host...)
+	req = append(req, 0x01, 0xBB) // port 443
+	if _, err := client.Write(req); err != nil {
+		t.Fatal(err)
+	}
+
+	reply := make([]byte, 4)
+	if _, err := io.ReadFull(client, reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply[1] != socksReplySucceeded {
+		t.Fatalf("SOCKS5 reply code = %d, want succeeded", reply[1])
+	}
+
+	client.Close()
+	<-done
 }

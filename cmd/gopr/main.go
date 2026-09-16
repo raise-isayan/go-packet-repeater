@@ -78,7 +78,7 @@ func runOne(ctx context.Context, cfg *config.Config) error {
 	switch cfg.Mode {
 	case config.ModeHTTPProxy:
 		return proxy.RunHTTP(ctx, cfg)
-	case config.ModeSOCKSProxy:
+	case config.ModeSOCKSProxy, config.ModeSOCKS4Proxy:
 		return proxy.RunSOCKS(ctx, cfg)
 	default:
 		return relay.Run(ctx, cfg)

@@ -25,30 +25,36 @@ const Usage = `gopr [option] <target> <listen>
 <target>                  ; normally <host:port>[/TCP|UDP][/SSL]; two more
                           ; forms select proxy/socks mode instead of
                           ; forwarding (see below)
-  [proxy | socks]         ; run <listen> as an HTTP proxy or SOCKS5 proxy
-                          ; instead of forwarding, dialing each client's
-                          ; requested destination directly. Cannot be
-                          ; combined with -Q/-Z/-M. <listen> may carry a
-                          ; "/proxy" or "/socks" suffix of its own (see
-                          ; below); no other suffix (/TCP, /UDP, /SSL) is
-                          ; allowed.
-  [<host:port>/proxy]     ; same, but chain to an upstream HTTP proxy or
-  [<host:port>/socks]     ; SOCKS5 server at <host:port> instead of dialing
-                          ; directly. Upstream TLS (i.e. an HTTPS proxy) is
-                          ; not supported; upstream auth is via -F below.
+  [proxy | socks | socks5 ; run <listen> as an HTTP proxy or a SOCKS proxy
+   | socks4]              ; (SOCKS5, or SOCKS4/4a with "socks4"; "socks" is
+                          ; an alias for "socks5") instead of forwarding,
+                          ; dialing each client's requested destination
+                          ; directly. Cannot be combined with -Q/-Z/-M.
+                          ; <listen> may carry a "/proxy", "/socks", or
+                          ; "/socks4" suffix of its own (see below); no
+                          ; other suffix (/TCP, /UDP, /SSL) is allowed.
+  [<host:port>/proxy]     ; same, but chain to an upstream HTTP proxy,
+  [<host:port>/socks]     ; SOCKS5 server, or SOCKS4/4a server at
+  [<host:port>/socks4]    ; <host:port> instead of dialing directly.
+                          ; Upstream TLS (i.e. an HTTPS proxy) is not
+                          ; supported; upstream auth is via -F below (SOCKS4
+                          ; only sends -F's user as its USERID field; the
+                          ; password has no SOCKS4 equivalent and is
+                          ; unused).
 
 <listen>                  ; normally <port>[/TCP|UDP][/SSL]; in proxy/socks
                           ; mode (<target> above), <port> may instead carry
-                          ; a "/proxy" or "/socks" suffix of its own,
-                          ; selecting which wire protocol <listen> speaks to
-                          ; clients. Omitted, it matches <target>'s own
-                          ; protocol (as before this existed). Given and
-                          ; differing from <target>'s protocol, it converts
-                          ; between HTTP-proxy and SOCKS wire protocols:
-                          ; <listen> serves the protocol it names, while
-                          ; <target> still determines how the request is
-                          ; ultimately dialed (directly, or chained per
-                          ; <target>'s own form above).
+                          ; a "/proxy", "/socks", or "/socks4" suffix of its
+                          ; own, selecting which wire protocol <listen>
+                          ; speaks to clients. Omitted, it matches
+                          ; <target>'s own protocol (as before this
+                          ; existed). Given and differing from <target>'s
+                          ; protocol, it converts between the HTTP-proxy,
+                          ; SOCKS5, and SOCKS4 wire protocols: <listen>
+                          ; serves the protocol it names, while <target>
+                          ; still determines how the request is ultimately
+                          ; dialed (directly, or chained per <target>'s own
+                          ; form above).
 
 [option]
   [-Q <SSL>]              ; SSL client option: TLS/DTLS origination toward
@@ -63,8 +69,9 @@ const Usage = `gopr [option] <target> <listen>
   [-F <FORWARD>]          ; forward-proxy auth option: credentials gopr
                           ; presents to an upstream proxy/SOCKS server.
                           ; Requires <target> to be a chained upstream
-                          ; (<host:port>/proxy or <host:port>/socks), not
-                          ; the bare "proxy"/"socks" keyword. Unrelated to
+                          ; (<host:port>/proxy, <host:port>/socks, or
+                          ; <host:port>/socks4), not the bare
+                          ; "proxy"/"socks"/"socks4" keyword. Unrelated to
                           ; -Q/-Z/-M (plain proxy-protocol auth, not TLS).
   [-d | -dd | -ddd]       ; debug output; each additional d prints one more,
                           ; less severe tier of diagnostics (socat-style):
@@ -102,9 +109,12 @@ const Usage = `gopr [option] <target> <listen>
 
 <FORWARD>                 ; sub-option of -F
   [-user=<user:pass>]     ; username/password presented to the upstream
-                          ; proxy/SOCKS server (HTTP Basic auth, or SOCKS5
-                          ; username/password subnegotiation). Required
-                          ; when -F is given; user must be non-empty.`
+                          ; proxy/SOCKS server (HTTP Basic auth, SOCKS5
+                          ; username/password subnegotiation, or -- against
+                          ; a SOCKS4 upstream -- the user half alone as its
+                          ; USERID field, since SOCKS4 has no password).
+                          ; Required when -F is given; user must be
+                          ; non-empty.`
 
 // ParseAll builds one Config per "--"-separated group of arguments in args.
 // "gopr A -- B" behaves like running "gopr A" and "gopr B" concurrently as
@@ -508,16 +518,20 @@ func extractOptions(args []string) (options, []string, error) {
 }
 
 // proxyMode reports whether tok is an exact, case-consistent match for the
-// literal "proxy" or "socks" keyword, per SKILL.md's "ポート有無で判定する
-// キーワード方式". A token like "Proxy" (mixed case) or "proxy:7777"
-// (carries a port) does not match, and is left to fall through to normal
-// hostname parsing.
+// literal "proxy", "socks", "socks5", or "socks4" keyword, per SKILL.md's
+// "ポート有無で判定するキーワード方式". "socks" is an alias for "socks5"
+// (SOCKS5 was gopr's only SOCKS version before SOCKS4 support existed, so
+// the unversioned spelling keeps meaning SOCKS5). A token like "Proxy"
+// (mixed case) or "proxy:7777" (carries a port) does not match, and is left
+// to fall through to normal hostname parsing.
 func proxyMode(tok string) (Mode, bool) {
 	switch {
 	case matchKeyword(tok, "proxy"):
 		return ModeHTTPProxy, true
-	case matchKeyword(tok, "socks"):
+	case matchKeyword(tok, "socks"), matchKeyword(tok, "socks5"):
 		return ModeSOCKSProxy, true
+	case matchKeyword(tok, "socks4"):
+		return ModeSOCKS4Proxy, true
 	default:
 		return 0, false
 	}
@@ -530,15 +544,16 @@ func matchKeyword(tok, word string) bool {
 }
 
 // splitProxyListenSuffix splits a <listen> token used with proxy/socks mode
-// into its address and an optional single "/proxy" or "/socks" suffix
-// (case-consistent, per matchKeyword). That suffix selects which wire
-// protocol <listen> speaks to clients -- the "frontend" -- which may differ
-// from <target>'s own protocol (returned separately by classifyProxyTarget
-// as its Mode result) -- the "backend": how the request is ultimately
-// dialed, whether directly or chained via "<host:port>/proxy" or
-// "<host:port>/socks". A mismatch between the two converts between the
-// HTTP-proxy and SOCKS wire protocols; see SKILL.md's "Proxy変換". No
-// other suffix (e.g. /TCP, /UDP, /SSL) is valid here.
+// into its address and an optional single "/proxy", "/socks", "/socks5", or
+// "/socks4" suffix (case-consistent, per matchKeyword). That suffix selects
+// which wire protocol <listen> speaks to clients -- the "frontend" -- which
+// may differ from <target>'s own protocol (returned separately by
+// classifyProxyTarget as its Mode result) -- the "backend": how the request
+// is ultimately dialed, whether directly or chained via "<host:port>/proxy",
+// "<host:port>/socks", or "<host:port>/socks4". A mismatch between the two
+// converts between the HTTP-proxy, SOCKS5, and SOCKS4 wire protocols; see
+// SKILL.md's "Proxy変換". No other suffix (e.g. /TCP, /UDP, /SSL) is valid
+// here.
 //
 // hasSuffix is false (and frontendMode is meaningless) when tok carries no
 // suffix at all, in which case the caller should use <target>'s own
@@ -562,15 +577,17 @@ func splitProxyListenSuffix(tok string) (addrTok string, frontendMode Mode, hasS
 // classifyProxyTarget reports whether targetTok selects proxy/socks mode,
 // in either of two forms:
 //
-//   - the bare keyword ("proxy" / "socks", see proxyMode): dial each
-//     client's requested destination directly, no upstream.
-//   - "<host:port>/proxy" or "<host:port>/socks": chain to the given
-//     upstream proxy/SOCKS server instead of dialing directly.
+//   - the bare keyword ("proxy" / "socks" / "socks5" / "socks4", see
+//     proxyMode): dial each client's requested destination directly, no
+//     upstream.
+//   - "<host:port>/proxy", "<host:port>/socks" (SOCKS5), or
+//     "<host:port>/socks4": chain to the given upstream proxy/SOCKS server
+//     instead of dialing directly.
 //
 // The returned Mode is targetTok's own protocol -- the "backend" -- which
 // <listen> may request a different "frontend" wire protocol from via its
-// own "/proxy"/"/socks" suffix (see splitProxyListenSuffix) to convert
-// between the two.
+// own "/proxy"/"/socks"/"/socks4" suffix (see splitProxyListenSuffix) to
+// convert between them.
 //
 // ok reports whether targetTok matched either form at all; when it does
 // but the upstream address is invalid, ok is still true and err explains

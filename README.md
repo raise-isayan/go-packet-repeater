@@ -9,7 +9,7 @@ features are:
 
 * Listen on a given port and relay traffic to a given destination.
 * Terminate or originate TLS along the way (including mutual TLS/mTLS).
-* Function as a simple HTTP proxy or a SOCKS5 proxy.
+* Function as a simple HTTP proxy or a SOCKS5/SOCKS4 proxy.
 
 For the full, formal command-line grammar (used as the implementation spec),
 
@@ -28,12 +28,13 @@ For the full, formal command-line grammar (used as the implementation spec),
   the same relay.
 - **IPv4, IPv6, and hostname** addressing, with a bare port shorthand for
   listen addresses (`8888` → `0.0.0.0:8888`).
-- **HTTP proxy** and **SOCKS5 proxy** modes as alternatives to forwarding,
-  with optional **`-F -user=` authentication** to an upstream proxy/SOCKS
-  server when chained, and an independent **`listen`-side `/proxy`/`/socks`
-  suffix to convert between the two wire protocols** (e.g. serve SOCKS to
-  clients while dialing out — directly or via an upstream — as an HTTP
-  proxy, or vice versa).
+- **HTTP proxy**, **SOCKS5 proxy**, and **SOCKS4/4a proxy** modes as
+  alternatives to forwarding (`socks` is an alias for `socks5`), with
+  optional **`-F -user=` authentication** to an upstream proxy/SOCKS server
+  when chained (SOCKS4 sends only the username, as its USERID field), and an independent **`listen`-side `/proxy`/`/socks`/
+  `/socks4` suffix to convert between the wire protocols** (e.g. serve
+  SOCKS5 to clients while dialing out — directly or via an upstream — as an
+  HTTP proxy or a SOCKS4 server, or any other combination).
 - **Multiple targets in one invocation**, separated by `--`, all running
   concurrently in a single process.
 - **`-verify=0`** (under `-Q`/`-Z`/`-M`) to skip certificate verification
@@ -68,17 +69,20 @@ gopr [option] <target> <listen>
 <target>                  ; normally <host:port>[/TCP|UDP][/SSL]; two more
                           ; forms select proxy/socks mode instead of
                           ; forwarding (see "proxy / socks modes" below)
-  [proxy | socks]         ; run <listen> as an HTTP proxy or SOCKS5 proxy
-                          ; instead of forwarding, dialing each client's
-                          ; requested destination directly. Cannot be
-                          ; combined with -Q/-Z/-M. <listen> may carry a
-                          ; "/proxy" or "/socks" suffix of its own (see
+  [proxy | socks |        ; run <listen> as an HTTP proxy or a SOCKS proxy
+   socks5 | socks4]       ; (SOCKS5, or SOCKS4/4a with "socks4"; "socks" is
+                          ; an alias for "socks5") instead of forwarding,
+                          ; dialing each client's requested destination
+                          ; directly. Cannot be combined with -Q/-Z/-M.
+                          ; <listen> may carry a "/proxy", "/socks", or
+                          ; "/socks4" suffix of its own (see
                           ; "Frontend/backend conversion" below); no other
                           ; suffix (/TCP, /UDP, /SSL) is allowed.
-  [<host:port>/proxy]     ; same, but chain to an upstream HTTP proxy or
-  [<host:port>/socks]     ; SOCKS5 server at <host:port> instead of dialing
-                          ; directly. Upstream TLS (i.e. an HTTPS proxy) is
-                          ; not supported; upstream auth is via -F below.
+  [<host:port>/proxy]     ; same, but chain to an upstream HTTP proxy,
+  [<host:port>/socks]     ; SOCKS5 server, or SOCKS4/4a server at
+  [<host:port>/socks4]    ; <host:port> instead of dialing directly.
+                          ; Upstream TLS (i.e. an HTTPS proxy) is not
+                          ; supported; upstream auth is via -F below.
 
 [option]
   [-Q <SSL>]              ; SSL client option: TLS/DTLS origination toward
@@ -93,10 +97,10 @@ gopr [option] <target> <listen>
                           ; with -Z.
   [-F <FORWARD>]          ; forward-proxy auth option: credentials presented
                           ; to an upstream proxy/SOCKS server. Requires
-                          ; chained upstream mode (<host:port>/proxy or
-                          ; <host:port>/socks), not the bare keyword form.
-                          ; Unrelated to -Q/-Z/-M (plain proxy-protocol
-                          ; auth, not TLS).
+                          ; chained upstream mode (<host:port>/proxy,
+                          ; <host:port>/socks, or <host:port>/socks4), not
+                          ; the bare keyword form. Unrelated to -Q/-Z/-M
+                          ; (plain proxy-protocol auth, not TLS).
   [-d | -dd | -ddd]      ; debug output, each extra d prints
                          ; one more, less severe tier of diagnostics.
   [-v]                   ; dump the relayed data content to stderr,
@@ -126,9 +130,12 @@ gopr [option] <target> <listen>
 
 <FORWARD>                 ; sub-option of -F
   [-user=<user:pass>]     ; username/password presented to the upstream
-                          ; proxy/SOCKS server (HTTP Basic auth, or SOCKS5
-                          ; username/password subnegotiation). Required
-                          ; when -F is given; user must be non-empty.
+                          ; proxy/SOCKS server (HTTP Basic auth, SOCKS5
+                          ; username/password subnegotiation, or -- against
+                          ; a SOCKS4 upstream -- the user half alone, as its
+                          ; USERID field).
+                          ; Required when -F is given; user must be
+                          ; non-empty.
 ```
 
 - The two positional arguments are always `<target>` then `<listen>` (the
@@ -293,14 +300,20 @@ gopr -Q -key=/client/client.key -cert=/client/client.pem -ca=/server/ca.pem \
 # HTTP proxy on 8888
 gopr proxy 8888
 
-# SOCKS5 proxy on 8888
+# SOCKS5 proxy on 8888 ("socks5" is equivalent)
 gopr socks 8888
+
+# SOCKS4/4a proxy on 8888
+gopr socks4 8888
 
 # HTTP proxy on 8888, chained to an upstream HTTP proxy (192.0.2.11:7777)
 gopr 192.0.2.11:7777/proxy 8888
 
-# SOCKS5 proxy on 8888, chained to an upstream SOCKS proxy (192.0.2.11:7777)
+# SOCKS5 proxy on 8888, chained to an upstream SOCKS5 proxy (192.0.2.11:7777)
 gopr 192.0.2.11:7777/socks 8888
+
+# SOCKS4 proxy on 8888, chained to an upstream SOCKS4 server (192.0.2.11:7777)
+gopr 192.0.2.11:7777/socks4 8888
 
 # HTTP proxy on 8888, chained to an upstream HTTP proxy that requires auth
 gopr -F -user=alice:s3cret 192.0.2.11:7777/proxy 8888
@@ -313,6 +326,12 @@ gopr 192.0.2.11:7777/socks 8888/proxy
 
 # SOCKS5 proxy on 8888, chained to an upstream HTTP proxy (frontend/backend conversion)
 gopr 192.0.2.11:7777/proxy 8888/socks
+
+# SOCKS5 proxy on 8888, chained to an upstream SOCKS4 server (SOCKS5<->SOCKS4 conversion)
+gopr 192.0.2.11:7777/socks4 8888/socks5
+
+# SOCKS4 proxy on 8888, chained to an upstream SOCKS5 server (SOCKS4<->SOCKS5 conversion)
+gopr 192.0.2.11:7777/socks5 8888/socks4
 
 # Two relays from one process (see "Multiple targets" above)
 gopr 192.0.2.11:7777 8888 -- 192.0.2.11:5555 6666
@@ -334,8 +353,8 @@ gopr -version
 | `-verify=<value>` (under `-Q`/`-Z`/`-M`) | `verify=0`: under `-Q`, skip verifying the target's certificate; under `-Z`/`-M`, still require a client certificate but skip verifying it against `-ca=` | Optional, defaults to verifying |
 | `-signca=<path>` (under `-M`) | CA (cert + private key) used to mint a leaf certificate per connection for TLS termination | Required under `-M` |
 | `-servername=<value>` (under `-M`) | Hostname for the generated certificate; defaults to the connection's SNI | Only meaningful with `-signca=` |
-| `-F` | Opens the forward-proxy auth block: credentials for an upstream proxy/SOCKS server | Optional; requires chained upstream mode (`<host:port>/proxy` or `<host:port>/socks`) |
-| `-user=<user:pass>` (under `-F`) | Username/password presented to the upstream proxy/SOCKS server | Required under `-F`; user must be non-empty |
+| `-F` | Opens the forward-proxy auth block: credentials for an upstream proxy/SOCKS server | Optional; requires chained upstream mode (`<host:port>/proxy`, `<host:port>/socks`, or `<host:port>/socks4`) |
+| `-user=<user:pass>` (under `-F`) | Username/password presented to the upstream proxy/SOCKS server (SOCKS4 only sends the username, as its USERID field) | Required under `-F`; user must be non-empty |
 | `-d` / `-dd` / `-ddd` | Debug output, `-d` adds connection/session lifecycle notices, `-dd` adds per-connection detail and byte counts, `-ddd` adds per-chunk/per-packet trace | Optional, defaults to errors only |
 | `-v` | Dump the actual data relayed between target and listen to stderr, independent of `-d` | Optional |
 | `-help` | Print usage and exit | — |
@@ -343,31 +362,43 @@ gopr -version
 
 ## proxy / socks modes
 
-If `target` is exactly the literal `proxy` or `socks` (any consistent
-casing, e.g. `PROXY`), with no port, `listen` is used as the address for an
-HTTP proxy or SOCKS5 proxy, respectively, and normal forwarding is bypassed
-entirely. These modes cannot be combined with `-Q`/`-Z`/`-M` (or their
-sub-options) or any `/tcp`, `/udp`, `/ssl` suffix (`-d`/`-dd`/`-ddd`/`-v`
-remain usable). `listen` may itself carry a `/proxy` or `/socks` suffix —
+If `target` is exactly the literal `proxy`, `socks`, `socks5`, or `socks4`
+(any consistent casing, e.g. `PROXY`), with no port, `listen` is used as the
+address for an HTTP proxy, a SOCKS5 proxy, or a SOCKS4/4a proxy
+respectively, and normal forwarding is bypassed entirely. `socks` is an
+alias for `socks5` (SOCKS5 was gopr's only SOCKS version before SOCKS4
+support existed). These modes cannot be combined with `-Q`/`-Z`/`-M` (or
+their sub-options) or any `/tcp`, `/udp`, `/ssl` suffix (`-d`/`-dd`/`-ddd`/
+`-v` remain usable). `listen` may itself carry a `/proxy`, `/socks`, or
+`/socks4` suffix — see "Frontend/backend conversion" below.
+
+SOCKS4 (with the widely-implemented SOCKS4A hostname extension) has no
+method-negotiation handshake and no real authentication — just a USERID
+field that gopr's own SOCKS4 frontend reads and discards. Its addressing is
+IPv4-only, plus SOCKS4A's convention for sending a hostname instead; an
+IPv6 destination has no SOCKS4/4a representation and is rejected.
+
+### Chaining to an upstream proxy (`<host:port>/proxy`, `<host:port>/socks`, `<host:port>/socks4`)
+
+Giving `target` as `<host:port>/proxy`, `<host:port>/socks`, or
+`<host:port>/socks4` instead of the bare keyword chains the proxy to an
+upstream server instead of dialing each client's requested destination
+directly: `/proxy` relays through an upstream HTTP proxy, `/socks` through
+an upstream SOCKS5 server, `/socks4` through an upstream SOCKS4/4a server.
+Without an explicit `/proxy`/`/socks`/`/socks4` suffix on `listen`, the
+local listen mode matches the upstream's kind, same as before; giving
+`listen` a differing suffix converts between the wire protocols instead —
 see "Frontend/backend conversion" below.
-
-### Chaining to an upstream proxy (`<host:port>/proxy`, `<host:port>/socks`)
-
-Giving `target` as `<host:port>/proxy` or `<host:port>/socks` instead of the
-bare keyword chains the proxy to an upstream server instead of dialing each
-client's requested destination directly: `/proxy` relays through an
-upstream HTTP proxy, `/socks` through an upstream SOCKS5 server. Without an
-explicit `/proxy` or `/socks` suffix on `listen`, the local listen mode
-matches the upstream's kind, same as before; giving `listen` a differing
-suffix converts between the two wire protocols instead — see "Frontend/backend
-conversion" below.
 
 ```bash
 # HTTP proxy on 8888, chained to an upstream HTTP proxy
 gopr 192.0.2.11:7777/proxy 8888
 
-# SOCKS5 proxy on 8888, chained to an upstream SOCKS proxy
+# SOCKS5 proxy on 8888, chained to an upstream SOCKS5 proxy
 gopr 192.0.2.11:7777/socks 8888
+
+# SOCKS4 proxy on 8888, chained to an upstream SOCKS4 server
+gopr 192.0.2.11:7777/socks4 8888
 ```
 
 - `<host:port>` requires a port, same as a normal `target`.
@@ -376,18 +407,21 @@ gopr 192.0.2.11:7777/socks 8888
   `-v` remain usable).
 - TLS to the upstream (i.e. an HTTPS proxy) is not supported; the
   connection to the upstream itself is always plaintext.
-- SOCKS chaining still only supports CONNECT, matching the existing SOCKS
-  server implementation (no BIND, no UDP ASSOCIATE).
+- SOCKS5/SOCKS4 chaining still only supports CONNECT, matching the existing
+  SOCKS server implementation (no BIND, no UDP ASSOCIATE). A SOCKS4/4a
+  chain sends a hostname destination via SOCKS4A rather than resolving it
+  locally, and rejects an IPv6 destination (unrepresentable in SOCKS4/4a).
 
-### Frontend/backend conversion (`listen`'s `/proxy`, `/socks` suffix)
+### Frontend/backend conversion (`listen`'s `/proxy`, `/socks`, `/socks4` suffix)
 
-`listen` may also carry a single `/proxy` or `/socks` suffix of its own.
-This selects the wire protocol `listen` speaks to clients (the
+`listen` may also carry a single `/proxy`, `/socks`, or `/socks4` suffix of
+its own. This selects the wire protocol `listen` speaks to clients (the
 "frontend"), independently of whatever `target` says to dial with (the
-"backend": direct dialing, or chained to an upstream via `<host:port>/proxy`
-or `<host:port>/socks`). When they match — including when `listen`'s suffix
-is simply omitted — behavior is unchanged from before; when they differ,
-gopr converts between the HTTP-proxy and SOCKS wire protocols:
+"backend": direct dialing, or chained to an upstream via `<host:port>/proxy`,
+`<host:port>/socks`, or `<host:port>/socks4`). When they match — including
+when `listen`'s suffix is simply omitted — behavior is unchanged from
+before; when they differ, gopr converts between the HTTP-proxy, SOCKS5, and
+SOCKS4 wire protocols:
 
 ```bash
 gopr socks 8888/proxy                   # serve HTTP proxy on 8888, dial directly
@@ -396,32 +430,40 @@ gopr proxy 8888/socks                   # serve SOCKS5 on 8888, dial directly
 gopr proxy 8888/proxy                   # same as: gopr proxy 8888
 gopr socks 8888/socks                   # same as: gopr socks 8888
 
-gopr 192.0.2.11:7777/socks 8888/proxy   # serve HTTP proxy on 8888, chained to an upstream SOCKS server
+gopr 192.0.2.11:7777/socks 8888/proxy   # serve HTTP proxy on 8888, chained to an upstream SOCKS5 server
 gopr 192.0.2.11:7777/proxy 8888/socks   # serve SOCKS5 on 8888, chained to an upstream HTTP proxy
+
+gopr 192.0.2.11:7777/socks4 8888/socks5  # serve SOCKS5 on 8888, chained to an upstream SOCKS4(192.0.2.11:7777) server (SOCKS5<->SOCKS4)
+gopr 192.0.2.11:7777/socks5 8888/socks4  # serve SOCKS4 on 8888, chained to an upstream SOCKS5(192.0.2.11:7777) server (SOCKS4<->SOCKS5)
 ```
 
 - `target` must still be given in one of its usual proxy/socks forms (bare
-  keyword or `<host:port>/proxy`/`<host:port>/socks`); `listen`'s `/proxy`/
-  `/socks` suffix is only recognized alongside one of those, and can't be
-  combined with `/tcp`/`/udp`/`/ssl`.
-- Same casing policy as the `proxy`/`socks` keyword: `listen`'s suffix must
-  be all-uppercase or all-lowercase as a token, independently of `target`'s
-  own casing.
+  keyword or `<host:port>/proxy`/`<host:port>/socks`/`<host:port>/socks4`);
+  `listen`'s `/proxy`/`/socks`/`/socks4` suffix is only recognized alongside
+  one of those, and can't be combined with `/tcp`/`/udp`/`/ssl`.
+- Same casing policy as the `proxy`/`socks`/`socks4` keyword: `listen`'s
+  suffix must be all-uppercase or all-lowercase as a token, independently
+  of `target`'s own casing.
 - A tunneled request (HTTP CONNECT or a SOCKS CONNECT) is received in the
   frontend's protocol and dialed out in the backend's (directly, or via an
-  HTTP-CONNECT or SOCKS5-CONNECT upstream chain), then relayed byte-for-byte
-  either way.
+  HTTP-CONNECT, SOCKS5-CONNECT, or SOCKS4/4a-CONNECT upstream chain), then
+  relayed byte-for-byte either way.
 - A plain (non-CONNECT) HTTP request arriving on an HTTP-proxy frontend
   chained to a SOCKS backend is still forwarded as an HTTP request — SOCKS
   itself only ever expresses a raw CONNECT-style tunnel, so gopr opens that
-  tunnel to the destination (directly, or via the SOCKS5 upstream) and
+  tunnel to the destination (directly, or via the SOCKS upstream) and
   writes the HTTP request onto it, rather than rejecting it.
-- A SOCKS frontend only ever sends CONNECT-style requests to begin with, so
-  a `proxy`-kind backend behaves identically to a `socks`-kind one there —
-  it's just a different mechanism (HTTP CONNECT vs. SOCKS5 CONNECT) for
-  reaching the same destination.
+- A SOCKS5 or SOCKS4 frontend only ever sends CONNECT-style requests to
+  begin with, so a `proxy`-kind backend behaves identically to a SOCKS-kind
+  one there, and a SOCKS4 backend behaves identically to a SOCKS5-kind one
+  — it's just a different mechanism (HTTP CONNECT, SOCKS5 CONNECT, or
+  SOCKS4/4a CONNECT) for reaching the same destination. A SOCKS4 frontend
+  converted to a SOCKS5 backend can still only ever request an IPv4 or
+  hostname destination, since that's the limit of what a SOCKS4 client can
+  ask for in the first place.
 - `-F -user=` authenticates to the backend (`target`'s kind), independent of
-  the frontend.
+  the frontend. Against a SOCKS4 backend, only the username is sent (as
+  USERID).
 
 ### Authenticating to an upstream proxy (`-F -user=`)
 
@@ -431,19 +473,22 @@ authentication, `-F -user=<user:pass>` supplies the credentials:
 ```bash
 gopr -F -user=alice:s3cret 192.0.2.11:7777/proxy 8888
 gopr -F -user=alice:s3cret 192.0.2.11:7777/socks 8888
+gopr -F -user=alice:s3cret 192.0.2.11:7777/socks4 8888
 ```
 
-- `-F` is only valid alongside chained upstream mode (`<host:port>/proxy` or
-  `<host:port>/socks`); it's an error with the bare `proxy`/`socks` keyword
-  (no upstream to authenticate to) or in plain forwarding mode.
+- `-F` is only valid alongside chained upstream mode (`<host:port>/proxy`,
+  `<host:port>/socks`, or `<host:port>/socks4`); it's an error with the bare
+  `proxy`/`socks`/`socks4` keyword (no upstream to authenticate to) or in
+  plain forwarding mode.
 - For an HTTP proxy upstream, the credentials are first sent as an HTTP
   Basic `Proxy-Authorization` header. If the upstream instead responds
   `407 Proxy Authentication Required` with a `Proxy-Authenticate: Digest`
   challenge, gopr computes a Digest (RFC 2617, `qop=auth`, algorithm `MD5`
   or `MD5-sess`) response from that challenge and retries once with
-  `Proxy-Authorization: Digest`. For a SOCKS upstream, credentials are sent
-  via the SOCKS5 username/password subnegotiation (RFC 1929), which has no
-  Digest equivalent.
+  `Proxy-Authorization: Digest`. For a SOCKS5 upstream, credentials are
+  sent via the SOCKS5 username/password subnegotiation (RFC 1929), which
+  has no Digest equivalent. For a SOCKS4 upstream, only the username is
+  sent, plaintext, as the CONNECT request's USERID field.
 - `-F` is deliberately separate from `-Q`/`-Z`/`-M`: those are TLS-specific,
   while `-F` is plain proxy-protocol authentication, unrelated to
   encryption. `-F` is reserved specifically for the upstream (target) side;
