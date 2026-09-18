@@ -100,7 +100,7 @@ func fakeSOCKSHandshakeAndConnect(conn net.Conn, wantUser, wantPass string, auth
 	return true
 }
 
-// startFakeSOCKSUpstream runs a minimal SOCKS5 server for one connection
+// startFakeSOCKSUpstream runs a minimal  server for one connection
 // (see fakeSOCKSHandshakeAndConnect) and closes once it has replied to the
 // CONNECT.
 func startFakeSOCKSUpstream(t *testing.T, wantUser, wantPass string, authOK bool) string {

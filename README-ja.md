@@ -53,8 +53,9 @@ gopr [option] <target> <listen>
                           ; SOCKS4/4a。"socks"は"socks5"のエイリアス)として
                           ; 動作させ、各クライアントの要求先へ直接ダイヤル
                           ; する。-Q/-Z/-M とは併用不可。<listen>側にも
-                          ; 独自の"/proxy"/"/socks"/"/socks4"サフィックス
-                          ; を付与できる(後述「フロントエンド/バックエンド変換」参照)。
+                          ; 独自の`/proxy`,`/socks`,`/socks5`,'/socks4`
+                          ; サフィックスを付与できる
+                          ; (後述「フロントエンド/バックエンド変換」参照)。
                           ; それ以外のサフィックス(/TCP/UDP/SSL)は不可。
   [<host:port>/proxy]     ; 同様だが、直接ダイヤルせず<host:port>の上位
   [<host:port>/socks]     ; HTTPプロキシ/SOCKS5サーバー/SOCKS4サーバーへ
@@ -312,6 +313,10 @@ gopr 192.0.2.11:7777/socks 8888
 
 # SOCKS4プロキシとして8888番で待受け、上位のSOCKS4サーバー(192.0.2.11:7777)へ転送
 gopr 192.0.2.11:7777/socks4 8888
+
+# SOCKS5プロキシとして8888番で待受け、上位のSOCKS4サーバー(192.0.2.11:7777)へ転送
+gopr 192.0.2.11:7777/socks5 8888
+
 ```
 
 - `<host:port>` は通常の`target`と同様に必ずポートを含む(IPv4/IPv6/ホスト名いずれも可)。
@@ -333,8 +338,8 @@ gopr socks 8888/socks                   # 以下と同じ: gopr socks 8888
 gopr 192.0.2.11:7777/socks 8888/proxy   # HTTPプロキシとして8888番で待受、上位のSOCKS5(192.0.2.11:7777)へチェーン
 gopr 192.0.2.11:7777/proxy 8888/socks   # SOCKS5プロキシとして8888番で待受、上位のHTTPプロキシ(192.0.2.11:7777)へチェーン
 
-gopr 192.0.2.11:7777/socks4 8888/socks5  # SOCKS5プロキシとして8888番で待受、上位のSOCKS4(192.0.2.11:7777)へチェーン(SOCKS5⇔SOCKS4変換)
-gopr 192.0.2.11:7777/socks5 8888/socks4  # SOCKS4プロキシとして8888番で待受、上位のSOCKS5(192.0.2.11:7777)へチェーン(SOCKS4⇔SOCKS5変換)
+gopr 192.0.2.11:7777/socks4 8888/socks5  # SOCKS5プロキシとして8888番で待受、上位のSOCKS6(192.0.2.11:7777)へチェーン(SOCKS5⇔SOCKS4変換)
+gopr 192.0.2.11:7777/socks5 8888/socks4  # SOCKS4プロキシとして8888番で待受、上位のSOCKS4(192.0.2.11:7777)へチェーン(SOCKS4⇔SOCKS5変換)
 ```
 
 - `target`は通常のproxy/socks形式(単独キーワード、または`<host:port>/proxy`・`<host:port>/socks`・`<host:port>/socks4`)のいずれかである必要がある。`listen`側の`/proxy`/`/socks`/`/socks4`サフィックスはそれらと組み合わせた場合のみ認識され、`/tcp`/`/udp`/`/ssl`とは併用できない。
@@ -351,7 +356,7 @@ gopr 192.0.2.11:7777/socks5 8888/socks4  # SOCKS4プロキシとして8888番で
 ```bash
 gopr -F -user=alice:s3cret 192.0.2.11:7777/proxy 8888
 gopr -F -user=alice:s3cret 192.0.2.11:7777/socks 8888
-gopr -F -user=alice:s3cret 192.0.2.11:7777/socks4 8888
+gopr -F -user=alice 192.0.2.11:7777/socks4 8888
 ```
 
 - `-F`は上位チェーン形式(`<host:port>/proxy`、`<host:port>/socks`、または`<host:port>/socks4`)でのみ有効。単独の`proxy`/`socks`/`socks4`キーワード(上位なし)や通常の転送モードと組み合わせるとエラーになる。

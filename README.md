@@ -74,9 +74,10 @@ gopr [option] <target> <listen>
                           ; an alias for "socks5") instead of forwarding,
                           ; dialing each client's requested destination
                           ; directly. Cannot be combined with -Q/-Z/-M.
-                          ; <listen> may carry a "/proxy", "/socks", or
-                          ; "/socks4" suffix of its own (see
-                          ; "Frontend/backend conversion" below); no other
+                          ; <listen> may carry a `/proxy`, `/socks`, 
+                          ; `/socks5`, `/socks4` suffix of its own 
+                          ; (see "Frontend/backend conversion" below);
+                          ;  no other
                           ; suffix (/TCP, /UDP, /SSL) is allowed.
   [<host:port>/proxy]     ; same, but chain to an upstream HTTP proxy,
   [<host:port>/socks]     ; SOCKS5 server, or SOCKS4/4a server at
@@ -399,6 +400,9 @@ gopr 192.0.2.11:7777/socks 8888
 
 # SOCKS4 proxy on 8888, chained to an upstream SOCKS4 server
 gopr 192.0.2.11:7777/socks4 8888
+
+# SOCKS5 proxy on 8888, chained to an upstream SOCKS5 server
+gopr 192.0.2.11:7777/socks5 8888
 ```
 
 - `<host:port>` requires a port, same as a normal `target`.
@@ -473,7 +477,7 @@ authentication, `-F -user=<user:pass>` supplies the credentials:
 ```bash
 gopr -F -user=alice:s3cret 192.0.2.11:7777/proxy 8888
 gopr -F -user=alice:s3cret 192.0.2.11:7777/socks 8888
-gopr -F -user=alice:s3cret 192.0.2.11:7777/socks4 8888
+gopr -F -user=alice 192.0.2.11:7777/socks4 8888
 ```
 
 - `-F` is only valid alongside chained upstream mode (`<host:port>/proxy`,

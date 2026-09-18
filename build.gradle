@@ -37,7 +37,7 @@ def targetBin = {
 // out via java.lang.ProcessBuilder instead avoids depending on Gradle's exec
 // API entirely, so it keeps working regardless of Gradle version.
 def runGoBuild = { String goos, String goarch, File binFile, Map<String, String> extraEnv = [:] ->
-    def pb = new ProcessBuilder('go', 'build', '-ldflags', "-X main.version=${appVersion}", '-o', binFile.absolutePath, srcPath)
+    def pb = new ProcessBuilder('go', 'build', '-ldflags', "-s -w -X main.version=${appVersion}", '-o', binFile.absolutePath, srcPath)
     pb.directory(rootProjectDir)
     pb.redirectErrorStream(true)
     pb.environment().put('GOOS', goos)

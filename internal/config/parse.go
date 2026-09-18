@@ -22,99 +22,99 @@ var keywordOrder = map[string]int{
 // the error returned when the positional argument count is wrong.
 const Usage = `gopr [option] <target> <listen>
 
-<target>                  ; normally <host:port>[/TCP|UDP][/SSL]; two more
-                          ; forms select proxy/socks mode instead of
-                          ; forwarding (see below)
-  [proxy | socks | socks5 ; run <listen> as an HTTP proxy or a SOCKS proxy
-   | socks4]              ; (SOCKS5, or SOCKS4/4a with "socks4"; "socks" is
-                          ; an alias for "socks5") instead of forwarding,
-                          ; dialing each client's requested destination
-                          ; directly. Cannot be combined with -Q/-Z/-M.
-                          ; <listen> may carry a "/proxy", "/socks", or
-                          ; "/socks4" suffix of its own (see below); no
-                          ; other suffix (/TCP, /UDP, /SSL) is allowed.
-  [<host:port>/proxy]     ; same, but chain to an upstream HTTP proxy,
-  [<host:port>/socks]     ; SOCKS5 server, or SOCKS4/4a server at
-  [<host:port>/socks4]    ; <host:port> instead of dialing directly.
-                          ; Upstream TLS (i.e. an HTTPS proxy) is not
-                          ; supported; upstream auth is via -F below (SOCKS4
-                          ; only sends -F's user as its USERID field; the
-                          ; password has no SOCKS4 equivalent and is
-                          ; unused).
+<target>                ; normally <host:port>[/TCP|UDP][/SSL]; two more
+                        ; forms select proxy/socks mode instead of
+                        ; forwarding (see below)
+  [proxy | socks |      ; run <listen> as an HTTP proxy or a SOCKS proxy
+   socks5 | socks4]     ; (SOCKS5, or SOCKS4/4a with "socks4"; "socks" is
+                        ; an alias for "socks5") instead of forwarding,
+                        ; dialing each client's requested destination
+                        ; directly. Cannot be combined with -Q/-Z/-M.
+                        ; <listen> may carry a "/proxy", "/socks", or
+                        ; "/socks4" suffix of its own (see below); no
+                        ; other suffix (/TCP, /UDP, /SSL) is allowed.
+  [<host:port>/proxy]   ; same, but chain to an upstream HTTP proxy,
+  [<host:port>/socks]   ; SOCKS5 server, or SOCKS4/4a server at
+  [<host:port>/socks4]  ; <host:port> instead of dialing directly.
+  [<host:port>/socks5]  ; Upstream TLS (i.e. an HTTPS proxy) is not
+                        ; supported; upstream auth is via -F below (SOCKS4
+                        ; only sends -F's user as its USERID field;
+                        ; the password has no SOCKS4 equivalent and is
+                        ; unused).
 
-<listen>                  ; normally <port>[/TCP|UDP][/SSL]; in proxy/socks
-                          ; mode (<target> above), <port> may instead carry
-                          ; a "/proxy", "/socks", or "/socks4" suffix of its
-                          ; own, selecting which wire protocol <listen>
-                          ; speaks to clients. Omitted, it matches
-                          ; <target>'s own protocol (as before this
-                          ; existed). Given and differing from <target>'s
-                          ; protocol, it converts between the HTTP-proxy,
-                          ; SOCKS5, and SOCKS4 wire protocols: <listen>
-                          ; serves the protocol it names, while <target>
-                          ; still determines how the request is ultimately
-                          ; dialed (directly, or chained per <target>'s own
-                          ; form above).
+<listen>                ; normally <port>[/TCP|UDP][/SSL]; in proxy/socks
+                        ; mode (<target> above), <port> may instead carry
+                        ; a "/proxy", "/socks" or  "/socks5", "/socks4"
+                        ; suffix of its own, selecting which wire
+						; protocol <listen> speaks to clients. Omitted,
+                        ; it matches <target>'s own protocol (as before
+                        ; this existed). Given and differing from <target>
+                        ; protocol, it converts between the HTTP-proxy,
+                        ; SOCKS5, and SOCKS4 wire protocols: <listen>
+                        ; serves the protocol it names, while <target>
+                        ; still determines how the request is ultimately
+                        ; dialed (directly, or chained per <target>'s own
+                        ; form above).
 
 [option]
-  [-Q <SSL>]              ; SSL client option: TLS/DTLS origination toward
-                          ; <target>. Requires <target>/SSL.
-  [-Z <SSL>]              ; SSL server option: static TLS/DTLS termination
-                          ; on <listen>. Requires <listen>/SSL. Mutually
-                          ; exclusive with -M.
-  [-M <MITM>]             ; SSL server MITM option: generated certificate
-                          ; for TLS/DTLS termination on <listen>, instead
-                          ; of -Z's static certificate. Requires
-                          ; <listen>/SSL. Mutually exclusive with -Z.
-  [-F <FORWARD>]          ; forward-proxy auth option: credentials gopr
-                          ; presents to an upstream proxy/SOCKS server.
-                          ; Requires <target> to be a chained upstream
-                          ; (<host:port>/proxy, <host:port>/socks, or
-                          ; <host:port>/socks4), not the bare
-                          ; "proxy"/"socks"/"socks4" keyword. Unrelated to
-                          ; -Q/-Z/-M (plain proxy-protocol auth, not TLS).
-  [-d | -dd | -ddd]       ; debug output; each additional d prints one more,
-                          ; less severe tier of diagnostics (socat-style):
-                          ; -d = connection/session lifecycle, -dd = adds
-                          ; per-connection detail (dial/handshake results,
-                          ; byte counts), -ddd = adds per-chunk/per-packet
-                          ; trace. Default (no -d) is errors only.
-  [-v]                    ; dump the data relayed between target and listen
-                          ; to stderr. Independent of -d. May reveal
-                          ; sensitive content -- use with care.
-  [-help]                 ; show help
-  [-version]              ; show version
+  [-Q <SSL>]            ; SSL client option: TLS/DTLS origination toward
+                        ; <target>. Requires <target>/SSL.
+  [-Z <SSL>]            ; SSL server option: static TLS/DTLS termination
+                        ; on <listen>. Requires <listen>/SSL. Mutually
+                        ; exclusive with -M.
+  [-M <MITM>]           ; SSL server MITM option: generated certificate
+                        ; for TLS/DTLS termination on <listen>, instead
+                        ; of -Z's static certificate. Requires
+                        ; <listen>/SSL. Mutually exclusive with -Z.
+  [-F <FORWARD>]        ; forward-proxy auth option: credentials gopr
+                        ; presents to an upstream proxy/SOCKS server.
+                        ; Requires <target> to be a chained upstream
+                        ; (<host:port>/proxy, <host:port>/socks, or
+                        ; <host:port>/socks4), not the bare
+                        ; "proxy"/"socks"/"socks4" keyword. Unrelated to
+                        ; -Q/-Z/-M (plain proxy-protocol auth, not TLS).
+  [-d | -dd | -ddd]     ; debug output; each additional d prints one more,
+                        ; less severe tier of diagnostics (socat-style):
+                        ; -d = connection/session lifecycle, -dd = adds
+                        ; per-connection detail (dial/handshake results,
+                        ; byte counts), -ddd = adds per-chunk/per-packet
+                        ; trace. Default (no -d) is errors only.
+  [-v]                  ; dump the data relayed between target and listen
+                        ; to stderr. Independent of -d. May reveal
+                        ; sensitive content -- use with care.
+  [-help]               ; show help
+  [-version]            ; show version
 
-<SSL>                     ; sub-options of -Q / -Z, in either order
-  [-key=<path>]           ; this side's own key file
-  [-cert=<path>]          ; this side's own cert file (optional under -Q;
-                          ; required under -Z unless -M is used instead)
-  [-ca=<path>]            ; CA verifying the peer's certificate (under -Q:
-                          ; the target's cert; under -Z: requests and
-                          ; verifies a client cert, i.e. mTLS)
-  [-verify=<value>]       ; verify=0: under -Q, don't verify the target's
-                          ; certificate; under -Z, still require a client
-                          ; certificate (when -ca= is set) but don't verify
-                          ; it against -ca=
+<SSL>                   ; sub-options of -Q / -Z, in either order
+  [-key=<path>]         ; this side's own key file
+  [-cert=<path>]        ; this side's own cert file (optional under -Q;
+                        ; required under -Z unless -M is used instead)
+  [-ca=<path>]          ; CA verifying the peer's certificate (under -Q:
+                        ; the target's cert; under -Z: requests and
+                        ; verifies a client cert, i.e. mTLS)
+  [-verify=<value>]     ; verify=0: under -Q, don't verify the target's
+                        ; certificate; under -Z, still require a client
+                        ; certificate (when -ca= is set) but don't verify
+                        ; it against -ca=
 
-<MITM>                    ; sub-options of -M, in any order
-  [-signca=<path>]        ; CA (cert + private key) used to mint a leaf
-                          ; certificate per connection for TLS termination
-  [-servername=<value>]   ; hostname for the generated certificate;
-                          ; overrides the client's SNI. Required (not
-                          ; optional) when <listen>/UDP/SSL is active, since
-                          ; DTLS clients don't reliably send SNI
-  [-ca=<path>]            ; same as -Z's -ca= (mTLS)
-  [-verify=<value>]       ; same as -Z's -verify=
+<MITM>                  ; sub-options of -M, in any order
+  [-signca=<path>]      ; CA (cert + private key) used to mint a leaf
+                        ; certificate per connection for TLS termination
+  [-servername=<value>] ; hostname for the generated certificate;
+                        ; overrides the client's SNI. Required (not
+                        ; optional) when <listen>/UDP/SSL is active, since
+                        ; DTLS clients don't reliably send SNI
+  [-ca=<path>]          ; same as -Z's -ca= (mTLS)
+  [-verify=<value>]     ; same as -Z's -verify=
 
-<FORWARD>                 ; sub-option of -F
-  [-user=<user:pass>]     ; username/password presented to the upstream
-                          ; proxy/SOCKS server (HTTP Basic auth, SOCKS5
-                          ; username/password subnegotiation, or -- against
-                          ; a SOCKS4 upstream -- the user half alone as its
-                          ; USERID field, since SOCKS4 has no password).
-                          ; Required when -F is given; user must be
-                          ; non-empty.`
+<FORWARD>               ; sub-option of -F
+  [-user=<user:pass>]   ; username/password presented to the upstream
+                        ; proxy/SOCKS server (HTTP Basic auth, SOCKS5
+                        ; username/password subnegotiation, or -- against
+                        ; a SOCKS4 upstream -- the user half alone as its
+                        ; USERID field, since SOCKS4 has no password).
+                        ; Required when -F is given; user must be
+                        ; non-empty.`
 
 // ParseAll builds one Config per "--"-separated group of arguments in args.
 // "gopr A -- B" behaves like running "gopr A" and "gopr B" concurrently as

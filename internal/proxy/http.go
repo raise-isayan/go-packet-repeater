@@ -1,4 +1,4 @@
-// Package proxy implements gopr's "proxy" (HTTP), "socks"/"socks5" (SOCKS5),
+// Package proxy implements gopr's "proxy" (HTTP), "socks"/"" (),
 // and "socks4" (SOCKS4/4a) modes.
 package proxy
 
@@ -31,7 +31,7 @@ import (
 // directly, chosen by cfg.UpstreamKind: ModeHTTPProxy issues a CONNECT to
 // the upstream for tunneled requests and sends plain requests via an
 // http.Transport configured with the upstream as its Proxy; ModeSOCKSProxy
-// and ModeSOCKS4Proxy instead establish a SOCKS5 (dialUpstreamSOCKS) or
+// and ModeSOCKS4Proxy instead establish a  (dialUpstreamSOCKS) or
 // SOCKS4/4a (dialUpstreamSOCKS4) CONNECT to the upstream for both tunneled
 // and plain requests -- the latter via newSOCKSBackedTransport/
 // newSOCKS4BackedTransport, since a plain (non-CONNECT) HTTP forward has no
@@ -41,8 +41,8 @@ import (
 // reproduces the original, non-converting behavior. cfg.ForwardAuth
 // (-F -user=), when set, presents credentials to that upstream: HTTP Basic
 // preemptively and Digest (RFC 2617) on a 407 challenge for an HTTP-proxy
-// upstream (see upstreamAuthTransport and dialUpstreamConnect), SOCKS5
-// username/password (RFC 1929) for a SOCKS5 upstream (see
+// upstream (see upstreamAuthTransport and dialUpstreamConnect),
+// username/password (RFC 1929) for a  upstream (see
 // dialUpstreamSOCKS), or the bare USERID field (no password) for a SOCKS4
 // upstream (see dialUpstreamSOCKS4).
 func RunHTTP(ctx context.Context, cfg *config.Config) error {
@@ -101,7 +101,7 @@ func RunHTTP(ctx context.Context, cfg *config.Config) error {
 }
 
 // newSOCKSBackedTransport returns an http.RoundTripper for RunHTTP's plain
-// (non-CONNECT) forwarding when chained through an upstream SOCKS5 server
+// (non-CONNECT) forwarding when chained through an upstream  server
 // (cfg.UpstreamKind == ModeSOCKSProxy) instead of an HTTP proxy. It behaves
 // like http.DefaultTransport -- dialing the destination named by each
 // request's own URL, no separate proxy hop -- except that dial goes through
