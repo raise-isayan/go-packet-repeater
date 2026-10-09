@@ -11,8 +11,6 @@ features are:
 * Terminate or originate TLS along the way (including mutual TLS/mTLS).
 * Function as a simple HTTP proxy or a SOCKS5/SOCKS4 proxy.
 
-For the full, formal command-line grammar (used as the implementation spec),
-
 ## Features
 
 - **TCP and/or UDP forwarding** — either protocol, or both at once, per relay.
@@ -46,7 +44,7 @@ For the full, formal command-line grammar (used as the implementation spec),
 
 ## Install / Build
 
-Requires Go 1.26+.
+Requires Go 1.24+.
 
 ```bash
 ./gradlew build     # builds a binary for the host OS at the project root
@@ -91,11 +89,10 @@ gopr [option] <target> <listen>
   [-Z <SSL>]              ; SSL server option: static TLS/DTLS termination
                           ; on <listen>. Requires <listen>/SSL. Mutually
                           ; exclusive with -M.
-  [-M <MITM>]             ; SSL server MITM option: per-connection generated
-                          ; certificate for TLS termination on <listen>,
-                          ; instead of -Z's static certificate. Requires
-                          ; <listen>/SSL; TCP only. Mutually exclusive
-                          ; with -Z.
+  [-M <MITM>]             ; SSL server MITM option: generated certificate
+                          ; for TLS/DTLS termination on <listen>, instead
+                          ; of -Z's static certificate. Requires
+                          ; <listen>/SSL. Mutually exclusive with -Z.
   [-F <FORWARD>]          ; forward-proxy auth option: credentials presented
                           ; to an upstream proxy/SOCKS server. Requires
                           ; chained upstream mode (<host:port>/proxy,
@@ -125,7 +122,9 @@ gopr [option] <target> <listen>
   [-signca=<path>]        ; CA (cert + private key) used to mint a leaf
                           ; certificate per connection for TLS termination
   [-servername=<value>]   ; hostname for the generated certificate;
-                          ; overrides the client's SNI
+                          ; overrides the client's SNI. Required (not
+                          ; optional) when <listen>/UDP/SSL is active,
+                          ; since DTLS clients don't reliably send SNI
   [-ca=<path>]            ; same as -Z's -ca= (mTLS)
   [-verify=<value>]       ; same as -Z's -verify=
 
@@ -136,7 +135,8 @@ gopr [option] <target> <listen>
                           ; a SOCKS4 upstream -- the user half alone, as its
                           ; USERID field).
                           ; Required when -F is given; user must be
-                          ; non-empty.
+                          ; non-empty. Against a SOCKS4 upstream, ":pass"
+                          ; may be omitted (-user=<user>).
 ```
 
 - The two positional arguments are always `<target>` then `<listen>` (the
@@ -196,8 +196,8 @@ both at once (see "Double TLS" below), regardless of where `/tcp`/`/udp`
 was declared. `/ssl` secures whichever of TCP/UDP are active for that relay
 — TLS over TCP, DTLS (via [pion/dtls](https://github.com/pion/dtls)) over
 UDP — sharing the same `-key=`/`-cert=`/`-ca=` options within their block.
-`-M` (MITM) is TCP-only; combining it with an active `/udp/ssl` on the
-listen side is an error.
+`-M` (MITM) covers DTLS too, but requires `-servername=` when `/udp/ssl`
+is active on the listen side.
 
 Suffix keywords may be all-uppercase or all-lowercase (not mixed within one
 token), and case may differ between tokens in the same command.
@@ -240,10 +240,14 @@ gopr -M -signca=/server/ca.pem 192.0.2.11:7777 8888/ssl
   `-Q` for the target side (double TLS with a dynamically generated
   listen-side certificate), and with `-ca=`/`-verify=` for mTLS.
   `-servername=` requires `-signca=`.
-- `-M` covers TCP (TLS) termination only — it does not mint DTLS
-  certificates, so combining it with an active `/udp/ssl` on the listen
-  side is an error. Use `-Z` with a static `-cert=`/`-key=` pair for DTLS
-  instead.
+- `-M` also covers DTLS termination on an active `/udp/ssl` listen side.
+  DTLS clients don't reliably send SNI, so `-servername=` is required
+  there (omitting it is an error), and the DTLS side always presents the
+  certificate for that one hostname:
+
+  ```bash
+  gopr -M -signca=/server/ca.pem -servername=example.com 192.0.2.11:7777 8888/udp/ssl
+  ```
 
 ## Examples
 
@@ -347,15 +351,15 @@ gopr -version
 |---|---|---|
 | `-Q` | Opens the SSL client block: TLS/DTLS origination toward `target` | Optional; requires `<target>/SSL` when given |
 | `-Z` | Opens the SSL server block: static TLS/DTLS termination on `listen` | Optional; requires `<listen>/SSL` when given. Mutually exclusive with `-M` |
-| `-M` | Opens the SSL server MITM block: generated-certificate termination on `listen` | Optional; requires `<listen>/SSL` when given, TCP only. Mutually exclusive with `-Z` |
+| `-M` | Opens the SSL server MITM block: generated-certificate TLS/DTLS termination on `listen` | Optional; requires `<listen>/SSL` when given. Mutually exclusive with `-Z` |
 | `-key=<path>` (under `-Q`/`-Z`) | Private key for that side | Only if `-cert=` has no embedded key |
 | `-cert=<path>` (under `-Q`/`-Z`) | Certificate for that side | Optional under `-Q`; required under `-Z` unless `-M` is used instead |
 | `-ca=<path>` (under `-Q`/`-Z`/`-M`) | CA used to verify the *peer's* certificate | Optional — under `-Q`, verifies the target's certificate; under `-Z`/`-M`, requests and verifies a client certificate (mTLS) |
 | `-verify=<value>` (under `-Q`/`-Z`/`-M`) | `verify=0`: under `-Q`, skip verifying the target's certificate; under `-Z`/`-M`, still require a client certificate but skip verifying it against `-ca=` | Optional, defaults to verifying |
 | `-signca=<path>` (under `-M`) | CA (cert + private key) used to mint a leaf certificate per connection for TLS termination | Required under `-M` |
-| `-servername=<value>` (under `-M`) | Hostname for the generated certificate; defaults to the connection's SNI | Only meaningful with `-signca=` |
+| `-servername=<value>` (under `-M`) | Hostname for the generated certificate; defaults to the connection's SNI | Only meaningful with `-signca=`; required when `<listen>/UDP/SSL` is active |
 | `-F` | Opens the forward-proxy auth block: credentials for an upstream proxy/SOCKS server | Optional; requires chained upstream mode (`<host:port>/proxy`, `<host:port>/socks`, or `<host:port>/socks4`) |
-| `-user=<user:pass>` (under `-F`) | Username/password presented to the upstream proxy/SOCKS server (SOCKS4 only sends the username, as its USERID field) | Required under `-F`; user must be non-empty |
+| `-user=<user:pass>` (under `-F`) | Username/password presented to the upstream proxy/SOCKS server (SOCKS4 only sends the username, as its USERID field) | Required under `-F`; user must be non-empty. `:pass` may be omitted only against a SOCKS4 upstream |
 | `-d` / `-dd` / `-ddd` | Debug output, `-d` adds connection/session lifecycle notices, `-dd` adds per-connection detail and byte counts, `-ddd` adds per-chunk/per-packet trace | Optional, defaults to errors only |
 | `-v` | Dump the actual data relayed between target and listen to stderr, independent of `-d` | Optional |
 | `-help` | Print usage and exit | — |
@@ -366,7 +370,10 @@ gopr -version
 If `target` is exactly the literal `proxy`, `socks`, `socks5`, or `socks4`
 (any consistent casing, e.g. `PROXY`), with no port, `listen` is used as the
 address for an HTTP proxy, a SOCKS5 proxy, or a SOCKS4/4a proxy
-respectively, and normal forwarding is bypassed entirely. `socks` is an
+respectively, and normal forwarding is bypassed entirely. Each client's
+requested destination is dialed directly; `HTTP_PROXY`/`HTTPS_PROXY`
+environment variables are ignored (chain to an upstream via `target`
+instead, see below). `socks` is an
 alias for `socks5` (SOCKS5 was gopr's only SOCKS version before SOCKS4
 support existed). These modes cannot be combined with `-Q`/`-Z`/`-M` (or
 their sub-options) or any `/tcp`, `/udp`, `/ssl` suffix (`-d`/`-dd`/`-ddd`/
@@ -500,14 +507,15 @@ gopr -F -user=alice 192.0.2.11:7777/socks4 8888
   yet supported.
 - `user` must be non-empty; `pass` may be empty (`-user=alice:`). A literal
   `:` in the password is fine — only the first `:` in `-user=` is treated
-  as the separator.
+  as the separator. Against a SOCKS4 upstream, which has no password, the
+  `:pass` part may be omitted entirely (`-user=alice`); elsewhere it is
+  required.
 
 ## Limitations
 
-- **`-M` (MITM) is TCP-only.** DTLS termination on the UDP side always
-  requires a static `-Z -cert=`/`-key=` pair.
+- **`-M` (MITM) over DTLS (UDP) cannot follow the client's SNI.** It
+  always presents a certificate for the fixed `-servername=` hostname.
 - Binding "all interfaces for IPv4, one specific address for IPv6"
   asymmetrically in a single relay isn't expressible — run two `gopr`
   processes instead.
 
-including every validated edge case and error condition.

@@ -25,7 +25,7 @@ Language/[English](README.md)
 
 ## インストール / ビルド
 
-Go 1.26以上が必要。
+Go 1.24以上が必要。
 
 ```bash
 ./gradlew build     # プロジェクトのルートにビルドOSのバイナリをビルド
@@ -68,10 +68,9 @@ gopr [option] <target> <listen>
   [-Z <SSL>]              ; SSL server option: listenでの静的証明書による
                           ; TLS/DTLS終端。<listen>/SSL が必要。-M とは
                           ; 併用不可。
-  [-M <MITM>]             ; SSL server MITM option: listenでの接続ごとに
-                          ; 動的生成した証明書によるTLS終端(-Zの静的証明書
-                          ; の代わり)。<listen>/SSL が必要、TCP専用。
-                          ; -Z とは併用不可。
+  [-M <MITM>]             ; SSL server MITM option: listenでの動的生成した
+                          ; 証明書によるTLS/DTLS終端(-Zの静的証明書の
+                          ; 代わり)。<listen>/SSL が必要。-Z とは併用不可。
   [-F <FORWARD>]          ; forward-proxy auth option: 上位プロキシ/SOCKS
                           ; サーバーへ提示する認証情報。上位チェーン形式
                           ; (<host:port>/proxy、<host:port>/socks、または
@@ -96,7 +95,9 @@ gopr [option] <target> <listen>
 <MITM>                    ; -M のサブオプション。順序は不問。
   [-signca=<path>]        ; 接続ごとにリーフ証明書を生成する、秘密鍵込みの
                           ; 署名用CA
-  [-servername=<value>]   ; 生成する証明書のホスト名(省略時は接続ごとのSNI)
+  [-servername=<value>]   ; 生成する証明書のホスト名(省略時は接続ごとのSNI)。
+                          ; <listen>/UDP/SSL が有効な場合は必須(DTLSの
+                          ; クライアントはSNIを確実には送らないため)
   [-ca=<path>]            ; -Zの-ca=と同じ(mTLS)
   [-verify=<value>]       ; -Zの-verify=と同じ
 
@@ -104,8 +105,9 @@ gopr [option] <target> <listen>
   [-user=<user:pass>]     ; 上位プロキシ/SOCKSサーバーへ提示する認証情報
                           ; (HTTP Basic認証、SOCKS5ユーザー名/パスワード
                           ; サブネゴシエーション、または上位がSOCKS4の場合は
-                          ; user部分のみをUSERIDフィールドとして送信
-                          ; -F使用時は必須で、userは空文字不可。
+                          ; user部分のみをUSERIDフィールドとして送信)。
+                          ; -F使用時は必須で、userは空文字不可。上位が
+                          ; SOCKS4の場合のみ":pass"を省略可(-user=<user>)。
 ```
 
 - 位置引数は常に `<target>` → `<listen>` の順(転送先が先、待受アドレスが後)。
@@ -147,7 +149,7 @@ gopr 192.0.2.11:5555 6666
 
 ### プロトコルサフィックス(`/tcp`, `/udp`, `/ssl`)
 
-`listen` の末尾に `/tcp`/`/udp`/`/ssl` を、この順序で付与する。`/tcp`/`/udp` は `listen` 側のみで有効 — gopr が対応するのはTCP→TCP、UDP→UDPの転送のみでプロトコル変換は行わないため、`target` 側に `/tcp` や `/udp` を付与するとエラーになる。何も指定しない場合のデフォルトはTCPのみ。`/ssl` は必ず暗号化を話す側に付与する(終端なら`listen`、`-Z`/`-M`で設定。開始なら`target`、`-Q`で設定)。`target`/`listen` の**両方**に付与することもできる(後述「二重TLS」参照)。`/ssl` は `/tcp`/`/udp` の指定場所に関わらず付与でき、そのリレーで有効なTCP/UDPそれぞれに作用する — TCP側はTLS、UDP側は[pion/dtls](https://github.com/pion/dtls)によるDTLSで、それぞれのブロック内で同じ `-key=`/`-cert=`/`-ca=` を共有する。`-M`(MITM)はTCP専用で、`listen`側で`/udp/ssl`が有効な場合に併用するとエラーになる。
+`listen` の末尾に `/tcp`/`/udp`/`/ssl` を、この順序で付与する。`/tcp`/`/udp` は `listen` 側のみで有効 — gopr が対応するのはTCP→TCP、UDP→UDPの転送のみでプロトコル変換は行わないため、`target` 側に `/tcp` や `/udp` を付与するとエラーになる。何も指定しない場合のデフォルトはTCPのみ。`/ssl` は必ず暗号化を話す側に付与する(終端なら`listen`、`-Z`/`-M`で設定。開始なら`target`、`-Q`で設定)。`target`/`listen` の**両方**に付与することもできる(後述「二重TLS」参照)。`/ssl` は `/tcp`/`/udp` の指定場所に関わらず付与でき、そのリレーで有効なTCP/UDPそれぞれに作用する — TCP側はTLS、UDP側は[pion/dtls](https://github.com/pion/dtls)によるDTLSで、それぞれのブロック内で同じ `-key=`/`-cert=`/`-ca=` を共有する。`-M`(MITM)はDTLSにも対応するが、`listen`側で`/udp/ssl`が有効な場合は`-servername=`が必須。
 
 サフィックスのキーワードは全て大文字、または全て小文字(1トークン内での混在は不可)。コマンド内のトークン間での大文字/小文字の統一は不要。
 
@@ -176,7 +178,11 @@ gopr -M -signca=/server/ca.pem 192.0.2.11:7777 8888/ssl
 - 鍵はRSA 2048bit、有効期間は46日。同じホスト名への証明書はプロセス内でキャッシュされる。
 - `-M`は`-Z`とは併用不可(同じlistenに対する証明書の出所が静的/動的で競合するため)。`-Q`(target側の二重TLS)や`-ca=`/`-verify=`(mTLS)とは併用できる。
 - `-servername=`は`-signca=`なしでは使えない。
-- `-M`が対応するのはTCP(TLS)終端のみで、DTLS用の証明書は生成しない。そのため`listen`側で`/udp/ssl`も有効な場合は併用不可(エラー)。UDP側のDTLSには`-Z`で静的な`-cert=`/`-key=`を使うこと。
+- `-M`は`listen`側で`/udp/ssl`が有効な場合のDTLS終端にも対応する。DTLSのクライアントはSNIを確実には送らないため、その場合は`-servername=`が必須(省略するとエラー)で、DTLS側は常にそのホスト名の証明書を提示する:
+
+  ```bash
+  gopr -M -signca=/server/ca.pem -servername=example.com 192.0.2.11:7777 8888/udp/ssl
+  ```
 
 ## 使用例
 
@@ -279,15 +285,15 @@ gopr -version
 |---|---|---|
 | `-Q` | SSL clientブロックを開始: targetへのTLS/DTLS開始 | 任意。指定時は`<target>/SSL`が必要 |
 | `-Z` | SSL serverブロックを開始: listenでの静的証明書によるTLS/DTLS終端 | 任意。指定時は`<listen>/SSL`が必要。`-M`とは併用不可 |
-| `-M` | SSL server MITMブロックを開始: listenでの動的生成証明書によるTLS終端 | 任意。指定時は`<listen>/SSL`が必要、TCP専用。`-Z`とは併用不可 |
+| `-M` | SSL server MITMブロックを開始: listenでの動的生成証明書によるTLS/DTLS終端 | 任意。指定時は`<listen>/SSL`が必要。`-Z`とは併用不可 |
 | `-key=<path>`(`-Q`/`-Z`配下) | その側自身の秘密鍵 | `-cert=` に秘密鍵が同梱されていれば省略可 |
 | `-cert=<path>`(`-Q`/`-Z`配下) | その側自身の証明書 | `-Q`では任意、`-Z`では`-M`を使わない限り必須 |
 | `-ca=<path>`(`-Q`/`-Z`/`-M`配下) | 相手(peer)の証明書を検証するCA証明書 | 任意 — `-Q`では接続先検証用、`-Z`/`-M`ではクライアント証明書を要求・検証(mTLS) |
 | `-verify=<value>`(`-Q`/`-Z`/`-M`配下) | `verify=0`: `-Q`では接続先証明書を検証しない。`-Z`/`-M`ではクライアント証明書は要求するが`-ca=`での検証をしない | 任意、省略時は検証する |
 | `-signca=<path>`(`-M`配下) | 証明書+秘密鍵を含むCA。接続ごとにリーフ証明書を動的生成 | `-M`使用時は必須 |
-| `-servername=<value>`(`-M`配下) | 生成する証明書のホスト名。省略時は接続ごとのSNIを使う | `-signca=`使用時のみ有効 |
+| `-servername=<value>`(`-M`配下) | 生成する証明書のホスト名。省略時は接続ごとのSNIを使う | `-signca=`使用時のみ有効。`<listen>/UDP/SSL`が有効な場合は必須 |
 | `-F` | forward-proxy authブロックを開始: 上位プロキシ/SOCKSサーバーへの認証情報 | 任意。上位チェーン形式(`<host:port>/proxy`、`<host:port>/socks`、または`<host:port>/socks4`)が必須 |
-| `-user=<user:pass>`(`-F`配下) | 上位プロキシ/SOCKSサーバーへ提示するユーザー名/パスワード(SOCKS4上位へはuser部分のみをUSERIDとして送信) | `-F`使用時は必須。userは空文字不可 |
+| `-user=<user:pass>`(`-F`配下) | 上位プロキシ/SOCKSサーバーへ提示するユーザー名/パスワード(SOCKS4上位へはuser部分のみをUSERIDとして送信) | `-F`使用時は必須。userは空文字不可。`:pass`の省略は上位がSOCKS4の場合のみ可 |
 | `-d` / `-dd` / `-ddd` | デバッグ出力(段階的に詳細化。`-d`=接続ライフサイクル、`-dd`=+接続詳細・バイト数、`-ddd`=+チャンク/パケット単位トレース) | 任意、省略時はエラーのみ |
 | `-v` | target/listen間の通信内容そのものをstderrへダンプ(`-d`とは独立) | 任意 |
 | `-help` | ヘルプを表示して終了 | — |
@@ -295,7 +301,7 @@ gopr -version
 
 ## proxy / socksモード
 
-`target` の値が、ポートを伴わない単独のリテラル `proxy`・`socks`・`socks5`・`socks4`(大文字・小文字は統一されていれば可、例: `PROXY`)と完全一致する場合、`listen` はそれぞれHTTPプロキシ・SOCKS5プロキシ・SOCKS4/4aプロキシの待受アドレスとして扱われ、通常の転送処理は行われない。`socks` は `socks5` のエイリアス(SOCKS4対応前はSOCKS5がgopr唯一のSOCKSバージョンだったため)。
+`target` の値が、ポートを伴わない単独のリテラル `proxy`・`socks`・`socks5`・`socks4`(大文字・小文字は統一されていれば可、例: `PROXY`)と完全一致する場合、`listen` はそれぞれHTTPプロキシ・SOCKS5プロキシ・SOCKS4/4aプロキシの待受アドレスとして扱われ、通常の転送処理は行われない。各クライアントの要求先へは直接ダイヤルし、環境変数`HTTP_PROXY`/`HTTPS_PROXY`は無視する(上位を経由させる場合は後述のとおり`target`でチェーンする)。`socks` は `socks5` のエイリアス(SOCKS4対応前はSOCKS5がgopr唯一のSOCKSバージョンだったため)。
 これらのモードは `-Q`/`-Z`/`-M`(およびそのサブオプション)や `/tcp`/`/udp`/`/ssl` サフィックスとは併用できない(`-d`/`-dd`/`-ddd`/`-v` は併用可)。`listen` 側は独自に `/proxy`・`/socks`・`/socks4` サフィックスを付与できる — 後述「フロントエンド/バックエンド変換」を参照。
 
 SOCKS4(および広く実装されているホスト名拡張SOCKS4A)にはメソッドネゴシエーションのフェーズも実質的な認証も無く、gopr自身のSOCKS4フロントエンドは受け取ったUSERIDフィールドを読み捨てるだけである。アドレス指定はIPv4のみに加え、SOCKS4Aの慣習によるホスト名指定に対応する。IPv6宛先はSOCKS4/4aで表現する手段が無いため拒否される。
@@ -362,10 +368,10 @@ gopr -F -user=alice 192.0.2.11:7777/socks4 8888
 - `-F`は上位チェーン形式(`<host:port>/proxy`、`<host:port>/socks`、または`<host:port>/socks4`)でのみ有効。単独の`proxy`/`socks`/`socks4`キーワード(上位なし)や通常の転送モードと組み合わせるとエラーになる。
 - 上位がHTTPプロキシの場合、まずHTTP Basic認証の`Proxy-Authorization`ヘッダーとして送信される。上位が`407 Proxy Authentication Required`を`Proxy-Authenticate: Digest`付きで返した場合は、そのチャレンジからDigest認証(RFC 2617、`qop=auth`、アルゴリズムは`MD5`/`MD5-sess`)のレスポンスを計算し、`Proxy-Authorization: Digest`で1回だけ再試行する。上位がSOCKS5サーバーの場合は、ユーザー名/パスワードサブネゴシエーション(RFC 1929)で送信される(SOCKS5にDigest相当の仕組みは無い)。上位がSOCKS4サーバーの場合は、CONNECT要求のUSERIDフィールドにuserのみを平文で乗せる。
 - `-F`は`-Q`/`-Z`/`-M`とは意図的に別系統にしてある: これらはTLS専用オプションだが、`-F`はTLSとは無関係な素のプロキシプロトコル認証である。`-F`は上位(target側)への認証専用で、gopr自身が待ち受けるプロキシへ接続してくるクライアント側の認証は現時点では未対応。
-- `user`は空文字不可。`pass`は空でもよい(`-user=alice:`)。パスワードに`:`を含めても問題ない — `-user=`内で区切りとして扱われるのは最初の`:`のみ。
+- `user`は空文字不可。`pass`は空でもよい(`-user=alice:`)。パスワードに`:`を含めても問題ない — `-user=`内で区切りとして扱われるのは最初の`:`のみ。パスワードの無いSOCKS4上位に対してのみ、`:pass`部分ごと省略できる(`-user=alice`)。それ以外では省略不可。
 
 ## 制限事項
 
-- **`-M`(MITM)はTCP専用**。UDP側のDTLS終端には常に`-Z`で静的な `-cert=`/`-key=` が必要。
+- **DTLS(UDP)での`-M`(MITM)はクライアントのSNIに追従できない**。常に固定の`-servername=`のホスト名の証明書を提示する。
 - 「IPv4は全インターフェース、IPv6は特定アドレスのみ」のような非対称な同時待受は1つの `gopr` プロセスでは表現できない — 複数プロセスを起動すること。
 

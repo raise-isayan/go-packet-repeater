@@ -21,24 +21,61 @@ const udpSessionIdleTimeout = 2 * time.Minute
 
 const udpBufferSize = 64 * 1024
 
+// udpDTLSQueueLen is how many client packets a DTLS-originating session
+// buffers while its handshake with Target is still in progress; packets
+// beyond that are dropped, as an overloaded UDP path would.
+const udpDTLSQueueLen = 64
+
 // udpSession tracks the connection used to relay one client's traffic to
 // Target, and back again. sent/recv are updated from multiple goroutines
-// (the main receive loop and relayUDPReplies), hence atomic.
+// (the main receive loop, writeUDPSession and relayUDPReplies), hence
+// atomic.
 type udpSession struct {
-	conn       *net.UDPConn // connected socket toward Target
-	last       time.Time
-	sent, recv atomic.Int64
+	conn net.Conn // connected socket toward Target: plain UDP, or DTLS when Target.SSL
+	// out, when non-nil (DTLS toward Target), queues client packets for
+	// writeUDPSession instead of the main loop writing them inline: a DTLS
+	// Write blocks on the handshake, which must not stall every other
+	// client's traffic.
+	out       chan []byte
+	done      chan struct{} // closed once the session is torn down
+	closeOnce sync.Once
+	last      time.Time
+	sent      atomic.Int64
+	recv      atomic.Int64
+}
+
+// close tears the session down exactly once: closing conn unblocks
+// relayUDPReplies, closing done stops writeUDPSession.
+func (s *udpSession) close() {
+	s.closeOnce.Do(func() {
+		s.conn.Close()
+		close(s.done)
+	})
 }
 
 // serveUDP listens for UDP packets on cfg.Listen and forwards each client's
 // traffic to cfg.Target over its own outbound UDP socket, relaying replies
-// back to the originating client address. When cfg.Listen.SSL is set, it
-// delegates to serveUDPDTLS instead: DTLS is connection-oriented (a
-// handshake per client, demultiplexed by pion), which doesn't fit this
-// function's plaintext client-address session map.
+// back to the originating client address. When cfg.Target.SSL is set,
+// each session's outbound socket is DTLS-wrapped (encode: plaintext ->
+// DTLS). When cfg.Listen.SSL is set, it delegates to serveUDPDTLS instead:
+// DTLS is connection-oriented (a handshake per client, demultiplexed by
+// pion), which doesn't fit this function's plaintext client-address session
+// map.
 func serveUDP(ctx context.Context, cfg *config.Config, log *logx.Logger) error {
 	if cfg.Listen.SSL {
 		return serveUDPDTLS(ctx, cfg, log)
+	}
+
+	var targetDTLS *dtls.Config
+	var targetUDPAddr *net.UDPAddr
+	if cfg.Target.SSL {
+		var err error
+		if targetDTLS, err = clientDTLSConfig(cfg); err != nil {
+			return err
+		}
+		if targetUDPAddr, err = net.ResolveUDPAddr("udp", cfg.Target.Addr); err != nil {
+			return err
+		}
 	}
 
 	listenAddr, err := net.ResolveUDPAddr("udp", cfg.Listen.Addr)
@@ -82,13 +119,25 @@ func serveUDP(ctx context.Context, cfg *config.Config, log *logx.Logger) error {
 		mu.Lock()
 		sess, ok := sessions[key]
 		if !ok {
-			targetConn, err := net.Dial("udp", cfg.Target.Addr)
+			var targetConn net.Conn
+			var err error
+			if targetDTLS != nil {
+				// dtls.Dial only sets up the socket; the handshake happens
+				// in writeUDPSession, off this loop.
+				targetConn, err = dtls.Dial("udp", targetUDPAddr, targetDTLS)
+			} else {
+				targetConn, err = net.Dial("udp", cfg.Target.Addr)
+			}
 			if err != nil {
 				mu.Unlock()
 				log.Error("udp: %s: dial %s: %v", key, cfg.Target.Addr, err)
 				continue
 			}
-			sess = &udpSession{conn: targetConn.(*net.UDPConn), last: time.Now()}
+			sess = &udpSession{conn: targetConn, done: make(chan struct{}), last: time.Now()}
+			if targetDTLS != nil {
+				sess.out = make(chan []byte, udpDTLSQueueLen)
+				go writeUDPSession(sess, key, log)
+			}
 			sessions[key] = sess
 			log.Warn("udp %s: session created (-> %s)", key, cfg.Target.Addr)
 			go relayUDPReplies(conn, sess, clientAddr, &mu, sessions, key, log)
@@ -101,11 +150,38 @@ func serveUDP(ctx context.Context, cfg *config.Config, log *logx.Logger) error {
 		}
 		log.Debug("udp %s: -> %d bytes", key, n)
 
+		if sess.out != nil {
+			select {
+			case sess.out <- append([]byte(nil), buf[:n]...):
+			default:
+				log.Debug("udp %s: send queue full, dropped %d bytes", key, n)
+			}
+			continue
+		}
 		if _, err := sess.conn.Write(buf[:n]); err != nil {
 			log.Error("udp: %s: write to target: %v", key, err)
 			continue
 		}
 		sess.sent.Add(int64(n))
+	}
+}
+
+// writeUDPSession drains sess.out toward Target for a DTLS-originating
+// session (see udpSession.out), until the session is torn down or a write
+// fails (e.g. the DTLS handshake was rejected), which tears it down.
+func writeUDPSession(sess *udpSession, key string, log *logx.Logger) {
+	for {
+		select {
+		case <-sess.done:
+			return
+		case pkt := <-sess.out:
+			if _, err := sess.conn.Write(pkt); err != nil {
+				log.Error("udp: %s: write to target: %v", key, err)
+				sess.close()
+				return
+			}
+			sess.sent.Add(int64(len(pkt)))
+		}
 	}
 }
 
@@ -122,7 +198,7 @@ func relayUDPReplies(listenConn *net.UDPConn, sess *udpSession, clientAddr *net.
 				delete(sessions, key)
 			}
 			mu.Unlock()
-			sess.conn.Close()
+			sess.close()
 			if log.InfoEnabled() {
 				log.Info("udp %s: session closed (sent=%d recv=%d)", key, sess.sent.Load(), sess.recv.Load())
 			} else {
@@ -158,7 +234,7 @@ func reapUDPSessions(stop <-chan struct{}, mu *sync.Mutex, sessions map[string]*
 			now := time.Now()
 			for key, sess := range sessions {
 				if now.Sub(sess.last) > udpSessionIdleTimeout {
-					sess.conn.Close()
+					sess.close()
 					delete(sessions, key)
 					log.Warn("udp %s: session reaped (idle %s)", key, udpSessionIdleTimeout)
 				}

@@ -52,23 +52,7 @@ func RunHTTP(ctx context.Context, cfg *config.Config) error {
 	backendKind := cfg.UpstreamKind
 	auth := cfg.ForwardAuth
 
-	var transport http.RoundTripper
-	switch {
-	case upstream == "":
-		transport = http.DefaultTransport
-	case backendKind == config.ModeSOCKSProxy:
-		transport = newSOCKSBackedTransport(upstream, auth)
-	case backendKind == config.ModeSOCKS4Proxy:
-		transport = newSOCKS4BackedTransport(upstream, auth)
-	default:
-		proxyURL := &url.URL{Scheme: "http", Host: upstream}
-		inner := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
-		if auth.User != "" {
-			transport = &upstreamAuthTransport{inner: inner, auth: auth}
-		} else {
-			transport = inner
-		}
-	}
+	transport := newForwardTransport(upstream, backendKind, auth)
 
 	srv := &http.Server{
 		Addr: addr,
@@ -98,6 +82,32 @@ func RunHTTP(ctx context.Context, cfg *config.Config) error {
 		return nil
 	}
 	return err
+}
+
+// newForwardTransport returns the http.RoundTripper RunHTTP uses for plain
+// (non-CONNECT) requests, chosen by upstream/backendKind as RunHTTP's doc
+// comment describes. With no upstream, requests are dialed directly: the
+// HTTP_PROXY/HTTPS_PROXY environment variables are deliberately ignored
+// (http.DefaultTransport would honor them), since an upstream is only ever
+// chained via <target>.
+func newForwardTransport(upstream string, backendKind config.Mode, auth config.ForwardAuthConfig) http.RoundTripper {
+	switch {
+	case upstream == "":
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.Proxy = nil
+		return t
+	case backendKind == config.ModeSOCKSProxy:
+		return newSOCKSBackedTransport(upstream, auth)
+	case backendKind == config.ModeSOCKS4Proxy:
+		return newSOCKS4BackedTransport(upstream, auth)
+	default:
+		proxyURL := &url.URL{Scheme: "http", Host: upstream}
+		inner := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
+		if auth.User != "" {
+			return &upstreamAuthTransport{inner: inner, auth: auth}
+		}
+		return inner
+	}
 }
 
 // newSOCKSBackedTransport returns an http.RoundTripper for RunHTTP's plain
@@ -182,8 +192,23 @@ func handleConnect(w http.ResponseWriter, r *http.Request, log *logx.Logger, ups
 	var wg sync.WaitGroup
 	var sent, recv int64
 	wg.Add(2)
-	go func() { defer wg.Done(); sent, _ = logx.Copy(log, label, true, dst, buf) }()
-	go func() { defer wg.Done(); recv, _ = logx.Copy(log, label, false, src, dst) }()
+	// Propagate each side's EOF as a half-close to the other, as pipeSOCKS
+	// does, so a peer that waits for its counterpart to finish sending
+	// (rather than closing outright) isn't left hanging.
+	go func() {
+		defer wg.Done()
+		sent, _ = logx.Copy(log, label, true, dst, buf)
+		if hc, ok := dst.(halfCloser); ok {
+			hc.CloseWrite()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		recv, _ = logx.Copy(log, label, false, src, dst)
+		if hc, ok := src.(halfCloser); ok {
+			hc.CloseWrite()
+		}
+	}()
 	wg.Wait()
 
 	if log.InfoEnabled() {
@@ -384,3 +409,13 @@ type bufferedConn struct {
 }
 
 func (b *bufferedConn) Read(p []byte) (int, error) { return b.r.Read(p) }
+
+// CloseWrite half-closes the underlying connection when it supports it, so
+// a tunnel through an upstream HTTP proxy still propagates EOF (see
+// handleConnect and pipeSOCKS); embedding net.Conn alone wouldn't expose it.
+func (b *bufferedConn) CloseWrite() error {
+	if hc, ok := b.Conn.(halfCloser); ok {
+		return hc.CloseWrite()
+	}
+	return nil
+}

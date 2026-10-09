@@ -4,6 +4,7 @@ import (
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -1323,4 +1324,131 @@ func TestParseServerName(t *testing.T) {
 			t.Fatal("expected error combining proxy mode with -M -servername=")
 		}
 	})
+}
+
+// TestParseReadmeExamples parses every example command line from README.md
+// (with certificate paths pointed at temporary PEM files) and checks the
+// mode and endpoints each one is documented to produce.
+func TestParseReadmeExamples(t *testing.T) {
+	dir := t.TempDir()
+	certKey := writePEM(t, dir, "cert.pem", certBlock())
+	key := writePEM(t, dir, "cert.key", keyBlock())
+	embedded := writePEM(t, dir, "embedded.pem", certBlock(), keyBlock())
+	ca := writePEM(t, dir, "ca.pem", certBlock())
+
+	fwd := func(target, listen Endpoint) *Config {
+		return &Config{Mode: ModeForward, Target: target, Listen: listen}
+	}
+	tcp := func(addr string, ssl bool) Endpoint { return Endpoint{Addr: addr, TCP: true, SSL: ssl} }
+
+	tests := []struct {
+		args []string
+		want *Config
+	}{
+		{[]string{"192.0.2.11:7777", "8888"}, fwd(tcp("192.0.2.11:7777", false), tcp("0.0.0.0:8888", false))},
+		{[]string{"192.0.2.11:7777", "8888/udp"}, fwd(Endpoint{Addr: "192.0.2.11:7777", UDP: true}, Endpoint{Addr: "0.0.0.0:8888", UDP: true})},
+		{[]string{"192.0.2.11:7777", "8888/tcp/udp"}, fwd(Endpoint{Addr: "192.0.2.11:7777", TCP: true, UDP: true}, Endpoint{Addr: "0.0.0.0:8888", TCP: true, UDP: true})},
+		{[]string{"-Z", "-key=" + key, "-cert=" + certKey, "192.0.2.11:7777", "8888/udp/ssl"}, fwd(Endpoint{Addr: "192.0.2.11:7777", UDP: true}, Endpoint{Addr: "0.0.0.0:8888", UDP: true, SSL: true})},
+		{[]string{"-Z", "-key=" + key, "-cert=" + certKey, "192.0.2.11:7777", "8888/tcp/udp/ssl"}, fwd(Endpoint{Addr: "192.0.2.11:7777", TCP: true, UDP: true}, Endpoint{Addr: "0.0.0.0:8888", TCP: true, UDP: true, SSL: true})},
+		{[]string{"backend.internal:7777", "[::]:8888"}, fwd(tcp("backend.internal:7777", false), tcp("[::]:8888", false))},
+		{[]string{"-Z", "-key=" + key, "-cert=" + certKey, "192.0.2.11:7777", "8888/ssl"}, fwd(tcp("192.0.2.11:7777", false), tcp("0.0.0.0:8888", true))},
+		{[]string{"-Z", "-cert=" + embedded, "192.0.2.11:7777", "8888/ssl"}, fwd(tcp("192.0.2.11:7777", false), tcp("0.0.0.0:8888", true))},
+		{[]string{"-Z", "-key=" + key, "-cert=" + certKey, "-ca=" + ca, "192.0.2.11:7777", "8888/ssl"}, fwd(tcp("192.0.2.11:7777", false), tcp("0.0.0.0:8888", true))},
+		{[]string{"192.0.2.11:7777/ssl", "8888"}, fwd(tcp("192.0.2.11:7777", true), tcp("0.0.0.0:8888", false))},
+		{[]string{"-Q", "-key=" + key, "-cert=" + certKey, "-ca=" + ca, "192.0.2.11:7777/ssl", "8888"}, fwd(tcp("192.0.2.11:7777", true), tcp("0.0.0.0:8888", false))},
+		{[]string{"-Q", "-verify=0", "192.0.2.11:7777/ssl", "8888"}, fwd(tcp("192.0.2.11:7777", true), tcp("0.0.0.0:8888", false))},
+		{[]string{"-M", "-signca=" + embedded, "192.0.2.11:7777", "8888/ssl"}, fwd(tcp("192.0.2.11:7777", false), tcp("0.0.0.0:8888", true))},
+		{[]string{"-M", "-signca=" + embedded, "-servername=example.com", "192.0.2.11:7777", "8888/ssl"}, fwd(tcp("192.0.2.11:7777", false), tcp("0.0.0.0:8888", true))},
+		{[]string{"-M", "-signca=" + embedded, "-servername=example.com", "192.0.2.11:7777", "8888/udp/ssl"}, fwd(Endpoint{Addr: "192.0.2.11:7777", UDP: true}, Endpoint{Addr: "0.0.0.0:8888", UDP: true, SSL: true})},
+		{[]string{"-Q", "-key=" + key, "-cert=" + certKey, "-ca=" + ca, "-Z", "-key=" + key, "-cert=" + certKey, "192.0.2.11:7777/ssl", "8888/ssl"}, fwd(tcp("192.0.2.11:7777", true), tcp("0.0.0.0:8888", true))},
+
+		{[]string{"proxy", "8888"}, &Config{Mode: ModeHTTPProxy, UpstreamKind: ModeHTTPProxy}},
+		{[]string{"socks", "8888"}, &Config{Mode: ModeSOCKSProxy, UpstreamKind: ModeSOCKSProxy}},
+		{[]string{"socks4", "8888"}, &Config{Mode: ModeSOCKS4Proxy, UpstreamKind: ModeSOCKS4Proxy}},
+		{[]string{"192.0.2.11:7777/proxy", "8888"}, &Config{Mode: ModeHTTPProxy, UpstreamKind: ModeHTTPProxy, UpstreamAddr: "192.0.2.11:7777"}},
+		{[]string{"192.0.2.11:7777/socks", "8888"}, &Config{Mode: ModeSOCKSProxy, UpstreamKind: ModeSOCKSProxy, UpstreamAddr: "192.0.2.11:7777"}},
+		{[]string{"192.0.2.11:7777/socks5", "8888"}, &Config{Mode: ModeSOCKSProxy, UpstreamKind: ModeSOCKSProxy, UpstreamAddr: "192.0.2.11:7777"}},
+		{[]string{"192.0.2.11:7777/socks4", "8888"}, &Config{Mode: ModeSOCKS4Proxy, UpstreamKind: ModeSOCKS4Proxy, UpstreamAddr: "192.0.2.11:7777"}},
+		{[]string{"-F", "-user=alice:s3cret", "192.0.2.11:7777/proxy", "8888"}, &Config{Mode: ModeHTTPProxy, UpstreamKind: ModeHTTPProxy, UpstreamAddr: "192.0.2.11:7777", ForwardAuth: ForwardAuthConfig{User: "alice", Pass: "s3cret"}}},
+		{[]string{"-F", "-user=alice:s3cret", "192.0.2.11:7777/socks", "8888"}, &Config{Mode: ModeSOCKSProxy, UpstreamKind: ModeSOCKSProxy, UpstreamAddr: "192.0.2.11:7777", ForwardAuth: ForwardAuthConfig{User: "alice", Pass: "s3cret"}}},
+		{[]string{"192.0.2.11:7777/socks", "8888/proxy"}, &Config{Mode: ModeHTTPProxy, UpstreamKind: ModeSOCKSProxy, UpstreamAddr: "192.0.2.11:7777"}},
+		{[]string{"192.0.2.11:7777/proxy", "8888/socks"}, &Config{Mode: ModeSOCKSProxy, UpstreamKind: ModeHTTPProxy, UpstreamAddr: "192.0.2.11:7777"}},
+		{[]string{"192.0.2.11:7777/socks4", "8888/socks5"}, &Config{Mode: ModeSOCKSProxy, UpstreamKind: ModeSOCKS4Proxy, UpstreamAddr: "192.0.2.11:7777"}},
+		{[]string{"192.0.2.11:7777/socks5", "8888/socks4"}, &Config{Mode: ModeSOCKS4Proxy, UpstreamKind: ModeSOCKSProxy, UpstreamAddr: "192.0.2.11:7777"}},
+		{[]string{"socks", "8888/proxy"}, &Config{Mode: ModeHTTPProxy, UpstreamKind: ModeSOCKSProxy}},
+		{[]string{"proxy", "8888/socks"}, &Config{Mode: ModeSOCKSProxy, UpstreamKind: ModeHTTPProxy}},
+		{[]string{"proxy", "8888/proxy"}, &Config{Mode: ModeHTTPProxy, UpstreamKind: ModeHTTPProxy}},
+		{[]string{"socks", "8888/socks"}, &Config{Mode: ModeSOCKSProxy, UpstreamKind: ModeSOCKSProxy}},
+
+		{[]string{"-help"}, &Config{Mode: ModeHelp}},
+		{[]string{"-version"}, &Config{Mode: ModeVersion}},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			got, err := Parse(tt.args)
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			if got.Mode != tt.want.Mode {
+				t.Errorf("Mode = %v, want %v", got.Mode, tt.want.Mode)
+			}
+			switch got.Mode {
+			case ModeForward:
+				if got.Target != tt.want.Target {
+					t.Errorf("Target = %+v, want %+v", got.Target, tt.want.Target)
+				}
+				if got.Listen != tt.want.Listen {
+					t.Errorf("Listen = %+v, want %+v", got.Listen, tt.want.Listen)
+				}
+			case ModeHTTPProxy, ModeSOCKSProxy, ModeSOCKS4Proxy:
+				if got.Listen.Addr != "0.0.0.0:8888" {
+					t.Errorf("Listen.Addr = %q, want 0.0.0.0:8888", got.Listen.Addr)
+				}
+				if got.UpstreamKind != tt.want.UpstreamKind || got.UpstreamAddr != tt.want.UpstreamAddr || got.ForwardAuth != tt.want.ForwardAuth {
+					t.Errorf("upstream = (%v, %q, %+v), want (%v, %q, %+v)",
+						got.UpstreamKind, got.UpstreamAddr, got.ForwardAuth,
+						tt.want.UpstreamKind, tt.want.UpstreamAddr, tt.want.ForwardAuth)
+				}
+			}
+		})
+	}
+
+	t.Run("multiple targets with --", func(t *testing.T) {
+		cfgs, err := ParseAll([]string{"192.0.2.11:7777", "8888", "--", "192.0.2.11:5555", "6666"})
+		if err != nil {
+			t.Fatalf("ParseAll: %v", err)
+		}
+		if len(cfgs) != 2 || cfgs[0].Listen.Addr != "0.0.0.0:8888" || cfgs[1].Target.Addr != "192.0.2.11:5555" || cfgs[1].Listen.Addr != "0.0.0.0:6666" {
+			t.Errorf("ParseAll returned unexpected configs: %+v", cfgs)
+		}
+	})
+}
+
+// TestParseReadmeSOCKS4UserOnly covers README's
+// "gopr -F -user=alice 192.0.2.11:7777/socks4 8888" example: SOCKS4 has
+// no password, so -user= with no ":pass" part is documented as valid there.
+func TestParseReadmeSOCKS4UserOnly(t *testing.T) {
+	cfg, err := Parse([]string{"-F", "-user=alice", "192.0.2.11:7777/socks4", "8888"})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if cfg.ForwardAuth.User != "alice" || cfg.ForwardAuth.Pass != "" {
+		t.Errorf("ForwardAuth = %+v, want {User:alice Pass:}", cfg.ForwardAuth)
+	}
+
+	// The bare-user form stays an error for upstreams that take a password,
+	// including when a SOCKS4 frontend is converted to one of them.
+	for _, args := range [][]string{
+		{"-F", "-user=alice", "192.0.2.11:7777/proxy", "8888"},
+		{"-F", "-user=alice", "192.0.2.11:7777/socks", "8888"},
+		{"-F", "-user=alice", "192.0.2.11:7777/socks5", "8888/socks4"},
+	} {
+		if _, err := Parse(args); err == nil {
+			t.Errorf("Parse(%q): expected error for -user= without :pass on a non-SOCKS4 upstream", args)
+		}
+	}
+	// An empty user is still rejected for SOCKS4 too.
+	if _, err := Parse([]string{"-F", "-user=", "192.0.2.11:7777/socks4", "8888"}); err == nil {
+		t.Error("expected error for empty -user= on a SOCKS4 upstream")
+	}
 }

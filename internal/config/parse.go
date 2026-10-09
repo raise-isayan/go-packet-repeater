@@ -114,7 +114,8 @@ const Usage = `gopr [option] <target> <listen>
                         ; a SOCKS4 upstream -- the user half alone as its
                         ; USERID field, since SOCKS4 has no password).
                         ; Required when -F is given; user must be
-                        ; non-empty.`
+                        ; non-empty. Against a SOCKS4 upstream, ":pass"
+                        ; may be omitted (-user=<user>).`
 
 // ParseAll builds one Config per "--"-separated group of arguments in args.
 // "gopr A -- B" behaves like running "gopr A" and "gopr B" concurrently as
@@ -214,6 +215,9 @@ func Parse(args []string) (*Config, error) {
 			}
 			if !opts.f.userSeen {
 				return nil, errors.New("-F requires -user=<user:pass>")
+			}
+			if opts.f.userOnly && mode != ModeSOCKS4Proxy {
+				return nil, fmt.Errorf("-F -user=%q must be in the form user:pass (only a SOCKS4 upstream accepts a bare user, since SOCKS4 has no password)", opts.f.user)
 			}
 			auth = ForwardAuthConfig{User: opts.f.user, Pass: opts.f.pass}
 		}
@@ -316,6 +320,10 @@ type forwardAuthScope struct {
 	// userSeen reports whether -user= was given inside this block; -F
 	// without it is an error (see Parse).
 	userSeen bool
+	// userOnly reports that -user= carried no ":" at all (-user=alice),
+	// which Parse accepts only for a SOCKS4 upstream, since SOCKS4 has no
+	// password to give.
+	userOnly bool
 	seen     bool
 }
 
@@ -505,11 +513,12 @@ func extractOptions(args []string) (options, []string, error) {
 			}
 			val := strings.TrimPrefix(tok, "-user=")
 			user, pass, ok := strings.Cut(val, ":")
-			if !ok || user == "" {
+			if user == "" {
 				return options{}, nil, fmt.Errorf("-F -user=%q must be in the form user:pass with a non-empty user", val)
 			}
 			opts.f.user, opts.f.pass = user, pass
 			opts.f.userSeen = true
+			opts.f.userOnly = !ok
 		default:
 			return opts, args[i:], nil
 		}
