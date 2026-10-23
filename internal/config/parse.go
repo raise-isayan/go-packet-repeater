@@ -104,6 +104,11 @@ const Usage = `gopr [option] <target> <listen>
                         ; overrides the client's SNI. Required (not
                         ; optional) when <listen>/UDP/SSL is active, since
                         ; DTLS clients don't reliably send SNI
+  [-algo=<value>]       ; key algorithm for the generated certificate:
+                        ; rsa2048 (default), rsa3072, rsa4096,
+                        ; ecdsa256, ecdsa384, ecdsa521 (aliases p256,
+                        ; p384, p521). Note: Chrome and other
+                        ; BoringSSL-based clients reject ecdsa521
   [-ca=<path>]          ; same as -Z's -ca= (mTLS)
   [-verify=<value>]     ; same as -Z's -verify=
 
@@ -286,6 +291,7 @@ func Parse(args []string) (*Config, error) {
 		MITM: MITMConfig{
 			SignCAPath:   opts.m.signCAPath,
 			ServerName:   opts.m.serverName,
+			KeyAlgo:      opts.m.keyAlgo,
 			CAPath:       opts.m.caPath,
 			VerifyClient: opts.m.verify,
 		},
@@ -305,10 +311,12 @@ type sslScope struct {
 	seen bool
 }
 
-// mitmScope accumulates the -signca=/-servername=/-ca=/-verify=
+// mitmScope accumulates the -signca=/-servername=/-algo=/-ca=/-verify=
 // sub-options given under a -M block.
 type mitmScope struct {
 	signCAPath, serverName, caPath string
+	keyAlgo                        tlsutil.KeyAlgorithm
+	keyAlgoSeen                    bool
 	verify                         bool
 	seen                           bool
 }
@@ -371,7 +379,7 @@ const (
 //
 // -Q, -Z, and -M each open a scope, at most once apiece, that every
 // following -key=/-cert=/-ca=/-verify= (under -Q or -Z) or -signca=/
-// -servername=/-ca=/-verify= (under -M) sub-option belongs to, until the
+// -servername=/-algo=/-ca=/-verify= (under -M) sub-option belongs to, until the
 // next -Q/-Z/-M token or the first positional argument. A sub-option
 // appearing before any scope has been opened is an error. -d/-dd/-ddd/-v/
 // -help/-version are global and do not open or close a scope; they may
@@ -504,6 +512,18 @@ func extractOptions(args []string) (options, []string, error) {
 				return options{}, nil, errors.New("-M -servername= specified more than once")
 			}
 			opts.m.serverName = strings.TrimPrefix(tok, "-servername=")
+		case strings.HasPrefix(tok, "-algo="):
+			if scope != scopeM {
+				return options{}, nil, errors.New("-algo= requires -M before it")
+			}
+			if opts.m.keyAlgoSeen {
+				return options{}, nil, errors.New("-M -algo= specified more than once")
+			}
+			algo, err := tlsutil.ParseKeyAlgorithm(strings.TrimPrefix(tok, "-algo="))
+			if err != nil {
+				return options{}, nil, fmt.Errorf("-M -algo=: %w", err)
+			}
+			opts.m.keyAlgo, opts.m.keyAlgoSeen = algo, true
 		case strings.HasPrefix(tok, "-user="):
 			if scope != scopeF {
 				return options{}, nil, errors.New("-user= requires -F before it")
@@ -786,6 +806,9 @@ func validateSSL(opts options, sslListen, sslListenUDP, sslTarget bool) error {
 	}
 	if opts.m.serverName != "" && opts.m.signCAPath == "" {
 		return errors.New("-M -servername= requires -M -signca=")
+	}
+	if opts.m.keyAlgoSeen && opts.m.signCAPath == "" {
+		return errors.New("-M -algo= requires -M -signca=")
 	}
 
 	if err := validateSSLKeyCert("-Q", opts.q.keyPath, opts.q.certPath); err != nil {

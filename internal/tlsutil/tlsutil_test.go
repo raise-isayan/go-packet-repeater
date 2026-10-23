@@ -1,6 +1,8 @@
 package tlsutil
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
@@ -8,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -83,7 +86,7 @@ func TestLoadMITMSignerRejectsNonCA(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := LoadMITMSigner(p); err == nil {
+	if _, err := LoadMITMSigner(p, KeyRSA2048); err == nil {
 		t.Fatal("expected error loading a non-CA certificate as a signing CA")
 	}
 }
@@ -92,7 +95,7 @@ func TestMITMSignerCertificateFor(t *testing.T) {
 	dir := t.TempDir()
 	caPath := writeTestCA(t, dir)
 
-	signer, err := LoadMITMSigner(caPath)
+	signer, err := LoadMITMSigner(caPath, KeyRSA2048)
 	if err != nil {
 		t.Fatalf("LoadMITMSigner: %v", err)
 	}
@@ -180,7 +183,7 @@ func TestMITMSignerCertificateFor(t *testing.T) {
 func TestMITMServerConfigGetCertificate(t *testing.T) {
 	dir := t.TempDir()
 	caPath := writeTestCA(t, dir)
-	signer, err := LoadMITMSigner(caPath)
+	signer, err := LoadMITMSigner(caPath, KeyRSA2048)
 	if err != nil {
 		t.Fatalf("LoadMITMSigner: %v", err)
 	}
@@ -224,4 +227,115 @@ func TestMITMServerConfigGetCertificate(t *testing.T) {
 			t.Fatal("expected error when neither -servername= nor SNI is available")
 		}
 	})
+}
+
+func TestParseKeyAlgorithm(t *testing.T) {
+	tests := []struct {
+		in   string
+		want KeyAlgorithm
+	}{
+		{"rsa2048", KeyRSA2048},
+		{"rsa3072", KeyRSA3072},
+		{"rsa4096", KeyRSA4096},
+		{"ecdsa256", KeyECDSAP256},
+		{"ecdsa384", KeyECDSAP384},
+		{"ecdsa521", KeyECDSAP521},
+		{"p256", KeyECDSAP256},
+		{"p384", KeyECDSAP384},
+		{"p521", KeyECDSAP521},
+		{"ECDSA256", KeyECDSAP256},
+		{"RSA4096", KeyRSA4096},
+	}
+	for _, tt := range tests {
+		got, err := ParseKeyAlgorithm(tt.in)
+		if err != nil {
+			t.Errorf("ParseKeyAlgorithm(%q): %v", tt.in, err)
+			continue
+		}
+		if got != tt.want {
+			t.Errorf("ParseKeyAlgorithm(%q) = %v, want %v", tt.in, got, tt.want)
+		}
+	}
+	for _, in := range []string{"", "rsa", "rsa4098", "rsa1024", "ecdsa512", "ed25519"} {
+		if _, err := ParseKeyAlgorithm(in); err == nil {
+			t.Errorf("ParseKeyAlgorithm(%q): expected error", in)
+		}
+	}
+}
+
+func TestMITMSignerKeyAlgorithms(t *testing.T) {
+	caPath := writeTestCA(t, t.TempDir())
+
+	tests := []struct {
+		algo      KeyAlgorithm
+		rsaBits   int            // 0 for ECDSA
+		curve     elliptic.Curve // nil for RSA
+		keyUsages x509.KeyUsage
+	}{
+		{KeyRSA2048, 2048, nil, x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment},
+		{KeyRSA3072, 3072, nil, x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment},
+		{KeyRSA4096, 4096, nil, x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment},
+		{KeyECDSAP256, 0, elliptic.P256(), x509.KeyUsageDigitalSignature},
+		{KeyECDSAP384, 0, elliptic.P384(), x509.KeyUsageDigitalSignature},
+		{KeyECDSAP521, 0, elliptic.P521(), x509.KeyUsageDigitalSignature},
+	}
+	for _, tt := range tests {
+		t.Run(tt.algo.String(), func(t *testing.T) {
+			signer, err := LoadMITMSigner(caPath, tt.algo)
+			if err != nil {
+				t.Fatalf("LoadMITMSigner: %v", err)
+			}
+			cert, err := signer.CertificateFor("example.com")
+			if err != nil {
+				t.Fatalf("CertificateFor: %v", err)
+			}
+			leaf, err := x509.ParseCertificate(cert.Certificate[0])
+			if err != nil {
+				t.Fatalf("parsing leaf: %v", err)
+			}
+
+			switch pub := leaf.PublicKey.(type) {
+			case *rsa.PublicKey:
+				if tt.rsaBits == 0 || pub.N.BitLen() != tt.rsaBits {
+					t.Errorf("public key is RSA %d bits, want %v", pub.N.BitLen(), tt.algo)
+				}
+			case *ecdsa.PublicKey:
+				if tt.curve == nil || pub.Curve != tt.curve {
+					t.Errorf("public key is ECDSA %s, want %v", pub.Curve.Params().Name, tt.algo)
+				}
+			default:
+				t.Errorf("public key is %T, want %v", pub, tt.algo)
+			}
+			if leaf.KeyUsage != tt.keyUsages {
+				t.Errorf("KeyUsage = %v, want %v", leaf.KeyUsage, tt.keyUsages)
+			}
+
+			pool := x509.NewCertPool()
+			pool.AddCert(signer.caCert)
+			if _, err := leaf.Verify(x509.VerifyOptions{DNSName: "example.com", Roots: pool}); err != nil {
+				t.Errorf("leaf certificate does not verify against the signing CA: %v", err)
+			}
+
+			// A real handshake confirms crypto/tls accepts the leaf key
+			// for both TLS 1.2 and TLS 1.3.
+			for _, ver := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
+				serverCfg, err := MITMServerConfig(signer, "", "", true)
+				if err != nil {
+					t.Fatalf("MITMServerConfig: %v", err)
+				}
+				c, s := net.Pipe()
+				srv := tls.Server(s, serverCfg)
+				errc := make(chan error, 1)
+				go func() { errc <- srv.Handshake(); s.Close() }()
+				cli := tls.Client(c, &tls.Config{ServerName: "example.com", RootCAs: pool, MinVersion: ver, MaxVersion: ver})
+				if err := cli.Handshake(); err != nil {
+					t.Errorf("TLS %x client handshake: %v", ver, err)
+				}
+				c.Close()
+				if err := <-errc; err != nil {
+					t.Errorf("TLS %x server handshake: %v", ver, err)
+				}
+			}
+		})
+	}
 }

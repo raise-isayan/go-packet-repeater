@@ -125,6 +125,10 @@ gopr [option] <target> <listen>
                           ; overrides the client's SNI. Required (not
                           ; optional) when <listen>/UDP/SSL is active,
                           ; since DTLS clients don't reliably send SNI
+  [-algo=<value>]         ; key algorithm for the generated certificate:
+                          ; rsa2048 (default), rsa3072, rsa4096,
+                          ; ecdsa256, ecdsa384, ecdsa521 (aliases p256,
+                          ; p384, p521). 
   [-ca=<path>]            ; same as -Z's -ca= (mTLS)
   [-verify=<value>]       ; same as -Z's -verify=
 
@@ -233,13 +237,34 @@ gopr -M -signca=/server/ca.pem 192.0.2.11:7777 8888/ssl
 - The generated certificate's hostname always comes from `-servername=`
   when given; otherwise it comes from that connection's SNI (a connection
   with neither is rejected).
-- Keys are RSA 2048-bit, valid for 46 days; certificates are cached per
-  hostname for the life of the process.
+- Keys are RSA 2048-bit by default; `-algo=` selects another key type
+  (see below). Certificates are valid for 46 days and cached per hostname
+  for the life of the process.
 - `-M` is mutually exclusive with `-Z` (a listen side has either a static
   certificate or a MITM signing CA, never both). It can be combined with
   `-Q` for the target side (double TLS with a dynamically generated
   listen-side certificate), and with `-ca=`/`-verify=` for mTLS.
-  `-servername=` requires `-signca=`.
+  `-servername=` and `-algo=` require `-signca=`.
+- `-algo=` picks the generated key's algorithm (case-insensitive):
+
+  | Value | Key |
+  |---|---|
+  | `rsa2048` (default) | RSA 2048-bit |
+  | `rsa3072` | RSA 3072-bit |
+  | `rsa4096` | RSA 4096-bit |
+  | `ecdsa256` (alias `p256`) | ECDSA P-256 |
+  | `ecdsa384` (alias `p384`) | ECDSA P-384 |
+  | `ecdsa521` (alias `p521`) | ECDSA P-521 |
+
+  Note: Chrome and other BoringSSL-based clients don't accept P-521 server
+  certificates, so `ecdsa521` fails against them; prefer `ecdsa256` or
+  `ecdsa384` for browsers. The algorithm of the leaf key is independent of
+  the `-signca=` CA's own key type.
+
+  ```bash
+  gopr -M -signca=/server/ca.pem -algo=ecdsa256 192.0.2.11:7777 8888/ssl
+  ```
+
 - `-M` also covers DTLS termination on an active `/udp/ssl` listen side.
   DTLS clients don't reliably send SNI, so `-servername=` is required
   there (omitting it is an error), and the DTLS side always presents the
@@ -358,6 +383,7 @@ gopr -version
 | `-verify=<value>` (under `-Q`/`-Z`/`-M`) | `verify=0`: under `-Q`, skip verifying the target's certificate; under `-Z`/`-M`, still require a client certificate but skip verifying it against `-ca=` | Optional, defaults to verifying |
 | `-signca=<path>` (under `-M`) | CA (cert + private key) used to mint a leaf certificate per connection for TLS termination | Required under `-M` |
 | `-servername=<value>` (under `-M`) | Hostname for the generated certificate; defaults to the connection's SNI | Only meaningful with `-signca=`; required when `<listen>/UDP/SSL` is active |
+| `-algo=<value>` (under `-M`) | Key algorithm for the generated certificate: `rsa2048`, `rsa3072`, `rsa4096`, `ecdsa256`, `ecdsa384`, `ecdsa521` (aliases `p256`/`p384`/`p521`) | Optional, defaults to `rsa2048`; requires `-signca=` |
 | `-F` | Opens the forward-proxy auth block: credentials for an upstream proxy/SOCKS server | Optional; requires chained upstream mode (`<host:port>/proxy`, `<host:port>/socks`, or `<host:port>/socks4`) |
 | `-user=<user:pass>` (under `-F`) | Username/password presented to the upstream proxy/SOCKS server (SOCKS4 only sends the username, as its USERID field) | Required under `-F`; user must be non-empty. `:pass` may be omitted only against a SOCKS4 upstream |
 | `-d` / `-dd` / `-ddd` | Debug output, `-d` adds connection/session lifecycle notices, `-dd` adds per-connection detail and byte counts, `-ddd` adds per-chunk/per-packet trace | Optional, defaults to errors only |

@@ -2,6 +2,8 @@
 // following the specification in SKILL.md.
 package config
 
+import "gopr/internal/tlsutil"
+
 // Mode selects what gopr does with the parsed arguments.
 type Mode int
 
@@ -84,6 +86,9 @@ type MITMConfig struct {
 	// SNI the way TLS clients do; TCP alone can still fall back to
 	// per-connection SNI when this is empty.
 	ServerName string
+	// KeyAlgo is the key type/size generated for each leaf certificate
+	// (-algo=); the zero value is tlsutil.KeyRSA2048.
+	KeyAlgo tlsutil.KeyAlgorithm
 	// CAPath, if set, requests and verifies a client certificate from the
 	// connecting peer (mTLS), exactly as ServerTLSConfig.CAPath.
 	CAPath string

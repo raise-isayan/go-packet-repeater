@@ -60,7 +60,7 @@ func TestServerConfigDTLS(t *testing.T) {
 func TestMITMServerConfigDTLS(t *testing.T) {
 	dir := t.TempDir()
 	caPath := writeTestCA(t, dir)
-	signer, err := LoadMITMSigner(caPath)
+	signer, err := LoadMITMSigner(caPath, KeyRSA2048)
 	if err != nil {
 		t.Fatalf("LoadMITMSigner: %v", err)
 	}

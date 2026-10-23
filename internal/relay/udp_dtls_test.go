@@ -21,6 +21,7 @@ import (
 
 	"gopr/internal/config"
 	"gopr/internal/logx"
+	"gopr/internal/tlsutil"
 )
 
 // writeLeafCert generates a self-signed, non-CA leaf certificate (with
@@ -304,6 +305,50 @@ func TestServeUDPDTLSMITMRequiresServerName(t *testing.T) {
 	}
 	if leaf.Subject.CommonName != "mitm.example.com" {
 		t.Errorf("leaf certificate CommonName = %q, want mitm.example.com (from -servername=, not SNI)", leaf.Subject.CommonName)
+	}
+}
+
+// TestServeUDPDTLSMITMKeyAlgorithms verifies that every -M -algo= key type
+// completes a DTLS handshake through pion/dtls, not just crypto/tls.
+func TestServeUDPDTLSMITMKeyAlgorithms(t *testing.T) {
+	signCAPath := writeSignCA(t, t.TempDir())
+
+	for _, algo := range []tlsutil.KeyAlgorithm{
+		tlsutil.KeyRSA2048, tlsutil.KeyRSA3072, tlsutil.KeyRSA4096,
+		tlsutil.KeyECDSAP256, tlsutil.KeyECDSAP384, tlsutil.KeyECDSAP521,
+	} {
+		t.Run(algo.String(), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			targetAddr := fmt.Sprintf("127.0.0.1:%d", freeUDPPort(t))
+			runPlaintextUDPEcho(t, ctx, targetAddr)
+
+			listenAddr := fmt.Sprintf("127.0.0.1:%d", freeUDPPort(t))
+			cfg := &config.Config{
+				Listen: config.Endpoint{Addr: listenAddr, UDP: true, SSL: true},
+				Target: config.Endpoint{Addr: targetAddr, UDP: true},
+				MITM:   config.MITMConfig{SignCAPath: signCAPath, ServerName: "mitm.example.com", KeyAlgo: algo},
+			}
+			go serveUDPDTLS(ctx, cfg, logx.New(logx.LevelDebug, false))
+
+			conn := dialDTLSWithRetry(t, listenAddr, &dtls.Config{InsecureSkipVerify: true})
+			defer conn.Close()
+
+			payload := []byte("hello over mitm dtls " + algo.String())
+			if _, err := conn.Write(payload); err != nil {
+				t.Fatalf("Write: %v", err)
+			}
+			conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			buf := make([]byte, 1024)
+			n, err := conn.Read(buf)
+			if err != nil {
+				t.Fatalf("Read: %v", err)
+			}
+			if !bytes.Equal(buf[:n], payload) {
+				t.Errorf("echoed payload = %q, want %q", buf[:n], payload)
+			}
+		})
 	}
 }
 

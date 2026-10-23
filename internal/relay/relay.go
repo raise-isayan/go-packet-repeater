@@ -85,7 +85,7 @@ func clientTLSConfig(cfg *config.Config) (*tls.Config, error) {
 
 func serverTLSConfig(cfg *config.Config) (*tls.Config, error) {
 	if cfg.MITM.SignCAPath != "" {
-		signer, err := tlsutil.LoadMITMSigner(cfg.MITM.SignCAPath)
+		signer, err := tlsutil.LoadMITMSigner(cfg.MITM.SignCAPath, cfg.MITM.KeyAlgo)
 		if err != nil {
 			return nil, err
 		}
@@ -102,7 +102,7 @@ func clientDTLSConfig(cfg *config.Config) (*dtls.Config, error) {
 
 func serverDTLSConfig(cfg *config.Config) (*dtls.Config, error) {
 	if cfg.MITM.SignCAPath != "" {
-		signer, err := tlsutil.LoadMITMSigner(cfg.MITM.SignCAPath)
+		signer, err := tlsutil.LoadMITMSigner(cfg.MITM.SignCAPath, cfg.MITM.KeyAlgo)
 		if err != nil {
 			return nil, err
 		}

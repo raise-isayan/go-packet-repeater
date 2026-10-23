@@ -4,6 +4,8 @@ package tlsutil
 
 import (
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
@@ -99,17 +101,97 @@ func ServerConfig(certPath, keyPath, caPath string, verifyClient bool) (*tls.Con
 // it.
 const mitmLeafValidity = 46 * 24 * time.Hour
 
-// mitmKeyBits is the RSA key size used for generated leaf certificates.
-const mitmKeyBits = 2048
+// KeyAlgorithm selects the key type/size used for generated MITM leaf
+// certificates (-M -algo=). The zero value is KeyRSA2048, the default.
+type KeyAlgorithm int
+
+const (
+	KeyRSA2048 KeyAlgorithm = iota
+	KeyRSA3072
+	KeyRSA4096
+	KeyECDSAP256
+	KeyECDSAP384
+	KeyECDSAP521
+)
+
+// keyAlgorithmNames maps each accepted -algo= value (lowercase) to its
+// KeyAlgorithm. The pNNN forms are aliases for ecdsaNNN.
+var keyAlgorithmNames = map[string]KeyAlgorithm{
+	"rsa2048":  KeyRSA2048,
+	"rsa3072":  KeyRSA3072,
+	"rsa4096":  KeyRSA4096,
+	"ecdsa256": KeyECDSAP256,
+	"ecdsa384": KeyECDSAP384,
+	"ecdsa521": KeyECDSAP521,
+	"p256":     KeyECDSAP256,
+	"p384":     KeyECDSAP384,
+	"p521":     KeyECDSAP521,
+}
+
+// KeyAlgorithmValues lists the canonical -algo= values, for help and
+// error messages.
+const KeyAlgorithmValues = "rsa2048, rsa3072, rsa4096, ecdsa256 (p256), ecdsa384 (p384), ecdsa521 (p521)"
+
+// ParseKeyAlgorithm parses an -algo= value, case-insensitively.
+func ParseKeyAlgorithm(s string) (KeyAlgorithm, error) {
+	if a, ok := keyAlgorithmNames[strings.ToLower(s)]; ok {
+		return a, nil
+	}
+	return 0, fmt.Errorf("unknown key algorithm %q (want one of: %s)", s, KeyAlgorithmValues)
+}
+
+// String returns the canonical -algo= value for a.
+func (a KeyAlgorithm) String() string {
+	switch a {
+	case KeyRSA2048:
+		return "rsa2048"
+	case KeyRSA3072:
+		return "rsa3072"
+	case KeyRSA4096:
+		return "rsa4096"
+	case KeyECDSAP256:
+		return "ecdsa256"
+	case KeyECDSAP384:
+		return "ecdsa384"
+	case KeyECDSAP521:
+		return "ecdsa521"
+	}
+	return fmt.Sprintf("KeyAlgorithm(%d)", int(a))
+}
+
+// generateKey creates a new private key of type a.
+func (a KeyAlgorithm) generateKey() (crypto.Signer, error) {
+	switch a {
+	case KeyRSA2048:
+		return rsa.GenerateKey(rand.Reader, 2048)
+	case KeyRSA3072:
+		return rsa.GenerateKey(rand.Reader, 3072)
+	case KeyRSA4096:
+		return rsa.GenerateKey(rand.Reader, 4096)
+	case KeyECDSAP256:
+		return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	case KeyECDSAP384:
+		return ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	case KeyECDSAP521:
+		return ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	}
+	return nil, fmt.Errorf("unsupported key algorithm %v", a)
+}
+
+// isRSA reports whether a generates an RSA key.
+func (a KeyAlgorithm) isRSA() bool {
+	return a == KeyRSA2048 || a == KeyRSA3072 || a == KeyRSA4096
+}
 
 // MITMSigner mints TLS server leaf certificates on demand, signed by a
 // single CA loaded once at startup, and caches one certificate per
-// hostname for the life of the process (regenerating an RSA key and
-// signing a certificate on every connection would be needlessly
-// expensive).
+// hostname for the life of the process (generating a key and signing a
+// certificate on every connection would be needlessly expensive).
 type MITMSigner struct {
 	caCert *x509.Certificate
 	caKey  crypto.Signer
+	// algo is the key type generated for each leaf certificate (-algo=).
+	algo KeyAlgorithm
 
 	mu    sync.Mutex
 	cache map[string]*tls.Certificate
@@ -117,8 +199,8 @@ type MITMSigner struct {
 
 // LoadMITMSigner loads a CA certificate and its private key from a single
 // PEM file at signCAPath (-signca=) and returns a signer that mints leaf
-// certificates for that CA.
-func LoadMITMSigner(signCAPath string) (*MITMSigner, error) {
+// certificates for that CA, each with a fresh key of type algo (-algo=).
+func LoadMITMSigner(signCAPath string, algo KeyAlgorithm) (*MITMSigner, error) {
 	pair, err := tls.LoadX509KeyPair(signCAPath, signCAPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load -signca=%s (expected a PEM file containing both a CA certificate and its private key): %w", signCAPath, err)
@@ -134,7 +216,7 @@ func LoadMITMSigner(signCAPath string) (*MITMSigner, error) {
 	if !ok {
 		return nil, fmt.Errorf("-signca=%s: private key does not support signing", signCAPath)
 	}
-	return &MITMSigner{caCert: caCert, caKey: signer, cache: map[string]*tls.Certificate{}}, nil
+	return &MITMSigner{caCert: caCert, caKey: signer, algo: algo, cache: map[string]*tls.Certificate{}}, nil
 }
 
 // CertificateFor returns a leaf certificate for hostname, signed by the CA
@@ -147,7 +229,7 @@ func (m *MITMSigner) CertificateFor(hostname string) (*tls.Certificate, error) {
 		return cert, nil
 	}
 
-	key, err := rsa.GenerateKey(rand.Reader, mitmKeyBits)
+	key, err := m.algo.generateKey()
 	if err != nil {
 		return nil, fmt.Errorf("generating leaf key for %q: %w", hostname, err)
 	}
@@ -156,13 +238,20 @@ func (m *MITMSigner) CertificateFor(hostname string) (*tls.Certificate, error) {
 		return nil, fmt.Errorf("generating serial number for %q: %w", hostname, err)
 	}
 
+	// KeyEncipherment applies only to RSA keys (RSA key exchange); an
+	// ECDSA leaf key is used for signatures alone.
+	keyUsage := x509.KeyUsageDigitalSignature
+	if m.algo.isRSA() {
+		keyUsage |= x509.KeyUsageKeyEncipherment
+	}
+
 	now := time.Now()
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial,
 		Subject:               pkix.Name{CommonName: hostname},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.Add(mitmLeafValidity),
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		KeyUsage:              keyUsage,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
 	}
@@ -172,7 +261,7 @@ func (m *MITMSigner) CertificateFor(hostname string) (*tls.Certificate, error) {
 		tmpl.DNSNames = []string{hostname}
 	}
 
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, m.caCert, &key.PublicKey, m.caKey)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, m.caCert, key.Public(), m.caKey)
 	if err != nil {
 		return nil, fmt.Errorf("signing leaf certificate for %q: %w", hostname, err)
 	}

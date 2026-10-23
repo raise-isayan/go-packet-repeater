@@ -98,6 +98,10 @@ gopr [option] <target> <listen>
   [-servername=<value>]   ; 生成する証明書のホスト名(省略時は接続ごとのSNI)。
                           ; <listen>/UDP/SSL が有効な場合は必須(DTLSの
                           ; クライアントはSNIを確実には送らないため)
+  [-algo=<value>]         ; 生成する証明書の鍵(リーフ鍵)アルゴリズム:
+                          ; rsa2048(デフォルト)、rsa3072、rsa4096、
+                          ; ecdsa256、ecdsa384、ecdsa521(別名p256、
+                          ; p384、p521)。
   [-ca=<path>]            ; -Zの-ca=と同じ(mTLS)
   [-verify=<value>]       ; -Zの-verify=と同じ
 
@@ -175,9 +179,26 @@ gopr -M -signca=/server/ca.pem 192.0.2.11:7777 8888/ssl
 ```
 
 - 生成する証明書のホスト名は、`-servername=`が指定されていれば常にそれを使い、なければ接続ごとのSNIを使う(どちらも得られない接続はエラー)。
-- 鍵はRSA 2048bit、有効期間は46日。同じホスト名への証明書はプロセス内でキャッシュされる。
+- 鍵はデフォルトでRSA 2048bit。`-algo=`で別のアルゴリズムを選べる(後述)。有効期間は46日。同じホスト名への証明書はプロセス内でキャッシュされる。
 - `-M`は`-Z`とは併用不可(同じlistenに対する証明書の出所が静的/動的で競合するため)。`-Q`(target側の二重TLS)や`-ca=`/`-verify=`(mTLS)とは併用できる。
-- `-servername=`は`-signca=`なしでは使えない。
+- `-servername=`と`-algo=`は`-signca=`なしでは使えない。
+- `-algo=`で生成する鍵のアルゴリズムを指定する(大文字小文字は区別しない):
+
+  | 値 | 鍵 |
+  |---|---|
+  | `rsa2048`(デフォルト) | RSA 2048bit |
+  | `rsa3072` | RSA 3072bit |
+  | `rsa4096` | RSA 4096bit |
+  | `ecdsa256`(別名`p256`) | ECDSA P-256 |
+  | `ecdsa384`(別名`p384`) | ECDSA P-384 |
+  | `ecdsa521`(別名`p521`) | ECDSA P-521 |
+
+  Note: ChromeなどBoringSSL系のクライアントはP-521のサーバ証明書を受け付けないため、`ecdsa521`ではハンドシェイクに失敗する。ブラウザ向けには`ecdsa256`か`ecdsa384`を推奨。生成するサーバ証明書の鍵アルゴリズムは、`-signca=`のCA自身の鍵の種類とは関係なく選べる。
+
+  ```bash
+  gopr -M -signca=/server/ca.pem -algo=ecdsa256 192.0.2.11:7777 8888/ssl
+  ```
+
 - `-M`は`listen`側で`/udp/ssl`が有効な場合のDTLS終端にも対応する。DTLSのクライアントはSNIを確実には送らないため、その場合は`-servername=`が必須(省略するとエラー)で、DTLS側は常にそのホスト名の証明書を提示する:
 
   ```bash
@@ -292,6 +313,7 @@ gopr -version
 | `-verify=<value>`(`-Q`/`-Z`/`-M`配下) | `verify=0`: `-Q`では接続先証明書を検証しない。`-Z`/`-M`ではクライアント証明書は要求するが`-ca=`での検証をしない | 任意、省略時は検証する |
 | `-signca=<path>`(`-M`配下) | 証明書+秘密鍵を含むCA。接続ごとにリーフ証明書を動的生成 | `-M`使用時は必須 |
 | `-servername=<value>`(`-M`配下) | 生成する証明書のホスト名。省略時は接続ごとのSNIを使う | `-signca=`使用時のみ有効。`<listen>/UDP/SSL`が有効な場合は必須 |
+| `-algo=<value>`(`-M`配下) | 生成する証明書の鍵(リーフ鍵)アルゴリズム: `rsa2048`、`rsa3072`、`rsa4096`、`ecdsa256`、`ecdsa384`、`ecdsa521`(別名`p256`/`p384`/`p521`) | 任意、省略時は`rsa2048`。`-signca=`が必要 |
 | `-F` | forward-proxy authブロックを開始: 上位プロキシ/SOCKSサーバーへの認証情報 | 任意。上位チェーン形式(`<host:port>/proxy`、`<host:port>/socks`、または`<host:port>/socks4`)が必須 |
 | `-user=<user:pass>`(`-F`配下) | 上位プロキシ/SOCKSサーバーへ提示するユーザー名/パスワード(SOCKS4上位へはuser部分のみをUSERIDとして送信) | `-F`使用時は必須。userは空文字不可。`:pass`の省略は上位がSOCKS4の場合のみ可 |
 | `-d` / `-dd` / `-ddd` | デバッグ出力(段階的に詳細化。`-d`=接続ライフサイクル、`-dd`=+接続詳細・バイト数、`-ddd`=+チャンク/パケット単位トレース) | 任意、省略時はエラーのみ |

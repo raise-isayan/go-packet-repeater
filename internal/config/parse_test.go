@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopr/internal/tlsutil"
 )
 
 func writePEM(t *testing.T, dir, name string, blocks ...*pem.Block) string {
@@ -1292,6 +1294,52 @@ func TestParseMITM(t *testing.T) {
 		}
 		if cfg.MITM.ServerName != "" {
 			t.Errorf("MITM.ServerName = %q, want empty", cfg.MITM.ServerName)
+		}
+	})
+}
+
+func TestParseAlgo(t *testing.T) {
+	t.Run("-M without -algo= defaults to rsa2048", func(t *testing.T) {
+		cfg, err := Parse([]string{"-M", "-signca=/ca.pem", "192.0.2.11:7777", "8888/SSL"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.MITM.KeyAlgo != tlsutil.KeyRSA2048 {
+			t.Errorf("MITM.KeyAlgo = %v, want rsa2048", cfg.MITM.KeyAlgo)
+		}
+	})
+
+	t.Run("-M -algo= selects the key algorithm", func(t *testing.T) {
+		cfg, err := Parse([]string{"-M", "-signca=/ca.pem", "-algo=ecdsa384", "192.0.2.11:7777", "8888/SSL"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.MITM.KeyAlgo != tlsutil.KeyECDSAP384 {
+			t.Errorf("MITM.KeyAlgo = %v, want ecdsa384", cfg.MITM.KeyAlgo)
+		}
+	})
+
+	t.Run("unknown -algo= value is an error", func(t *testing.T) {
+		if _, err := Parse([]string{"-M", "-signca=/ca.pem", "-algo=rsa4098", "192.0.2.11:7777", "8888/SSL"}); err == nil {
+			t.Fatal("expected error for unknown -algo= value")
+		}
+	})
+
+	t.Run("duplicate -algo= is an error", func(t *testing.T) {
+		if _, err := Parse([]string{"-M", "-signca=/ca.pem", "-algo=rsa2048", "-algo=p256", "192.0.2.11:7777", "8888/SSL"}); err == nil {
+			t.Fatal("expected error for duplicate -algo=")
+		}
+	})
+
+	t.Run("-algo= outside -M is an error", func(t *testing.T) {
+		if _, err := Parse([]string{"-Z", "-cert=/x.pem", "-algo=p256", "192.0.2.11:7777", "8888/SSL"}); err == nil {
+			t.Fatal("expected error: -algo= requires -M")
+		}
+	})
+
+	t.Run("-M -algo= without -signca= is an error", func(t *testing.T) {
+		if _, err := Parse([]string{"-M", "-algo=p256", "192.0.2.11:7777", "8888/SSL"}); err == nil {
+			t.Fatal("expected error: -M -algo= requires -M -signca=")
 		}
 	})
 }
