@@ -63,6 +63,11 @@ Builds are done via the Gradle wrapper.
 
 ```
 gopr [option] <target> <listen>
+gopr -C <file>
+
+-C <file>                 ; read all arguments from <file> instead of the
+                          ; command line (see "Reading arguments from a
+                          ; file" below). Nothing else may be given with -C.
 
 <target>                  ; normally <host:port>[/TCP|UDP][/SSL]; two more
                           ; forms select proxy/socks mode instead of
@@ -171,6 +176,39 @@ This behaves the same as running two separate commands at once:
 ```bash
 gopr 192.0.2.11:7777 8888
 gopr 192.0.2.11:5555 6666
+```
+
+### Reading arguments from a file (`-C`)
+
+`gopr -C <file>` reads all arguments from `<file>` instead of the command line.
+
+- The file uses the same syntax as the command line, `--` groups included.
+- Tokens are separated by whitespace; newlines count as whitespace, so the
+  arguments may be split across lines freely.
+- A `"..."` or `'...'` quoted section keeps spaces as part of a value
+  (e.g. `-cert="/path with space/cert.pem"`).
+  - Inside `'...'` there are no escapes: everything up to the next `'` is
+    taken literally, `\` included.
+  - Inside `"..."`, `\"` stands for `"` and `\\` for `\`. A `\` before any
+    other character is kept as is (e.g. `"C:\dir"` is `C:\dir`).
+- Outside quotes there are no escapes, and `\` is an ordinary character.
+  There are no comments or line continuations: `#` is an ordinary character.
+- Relative paths are resolved against the current directory, exactly as on
+  the command line.
+- `-C` must be the only argument on the command line, and the file itself
+  may not contain `-C`.
+
+```bash
+gopr -C option.cfg
+```
+
+`option.cfg`:
+
+```
+-Z -key=/server/cert.key -cert=/server/cert.pem
+   192.0.2.11:7777 8888/ssl
+--
+192.0.2.11:5555 6666
 ```
 
 ### Address notation
@@ -388,6 +426,7 @@ gopr -version
 | `-user=<user:pass>` (under `-F`) | Username/password presented to the upstream proxy/SOCKS server (SOCKS4 only sends the username, as its USERID field) | Required under `-F`; user must be non-empty. `:pass` may be omitted only against a SOCKS4 upstream |
 | `-d` / `-dd` / `-ddd` | Debug output, `-d` adds connection/session lifecycle notices, `-dd` adds per-connection detail and byte counts, `-ddd` adds per-chunk/per-packet trace | Optional, defaults to errors only |
 | `-v` | Dump the actual data relayed between target and listen to stderr, independent of `-d` | Optional |
+| `-C <file>` | Read all arguments from `<file>` (see "Reading arguments from a file") | Optional; cannot be combined with any other argument |
 | `-help` | Print usage and exit | — |
 | `-version` | Print version and exit | — |
 

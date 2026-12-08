@@ -21,6 +21,16 @@ var keywordOrder = map[string]int{
 // Usage is gopr's command-line synopsis, printed by -help and appended to
 // the error returned when the positional argument count is wrong.
 const Usage = `gopr [option] <target> <listen>
+gopr -C <file>
+
+-C <file>               ; read all arguments from <file> instead of the
+                        ; command line. Same syntax as the command line
+                        ; ("--" included); newlines are treated as
+                        ; whitespace, and "..." / '...' quote a value
+                        ; containing spaces. Inside "...", \" and \\
+                        ; escape " and \; '...' has no escapes.
+                        ; Nothing else may be given with -C, and
+                        ; <file> may not contain -C.
 
 <target>                ; normally <host:port>[/TCP|UDP][/SSL]; two more
                         ; forms select proxy/socks mode instead of
@@ -132,7 +142,14 @@ const Usage = `gopr [option] <target> <listen>
 // don't make sense mixed with other targets). If any group is invalid, or
 // -help/-version is combined with "--", ParseAll returns a single combined
 // error and no Configs, so a multi-target invocation never partially starts.
+//
+// args of the form "-C <file>" are first replaced by the arguments read
+// from <file> (see expandConfigFile).
 func ParseAll(args []string) ([]*Config, error) {
+	args, err := expandConfigFile(args)
+	if err != nil {
+		return nil, err
+	}
 	groups := splitArgGroups(args)
 	if len(groups) == 1 {
 		cfg, err := Parse(groups[0])
