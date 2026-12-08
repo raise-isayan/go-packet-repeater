@@ -62,12 +62,7 @@ Builds are done via the Gradle wrapper.
 ## Usage
 
 ```
-gopr [option] <target> <listen>
-gopr -C <file>
-
--C <file>                 ; read all arguments from <file> instead of the
-                          ; command line (see "Reading arguments from a
-                          ; file" below). Nothing else may be given with -C.
+gopr [option] [<target> <listen>]
 
 <target>                  ; normally <host:port>[/TCP|UDP][/SSL]; two more
                           ; forms select proxy/socks mode instead of
@@ -89,6 +84,9 @@ gopr -C <file>
                           ; supported; upstream auth is via -F below.
 
 [option]
+  [-C <file>]             ; read all arguments from <file> instead of the
+                          ; command line (see "Reading arguments from a
+                          ; file" below). Nothing else may be given with -C.
   [-Q <SSL>]              ; SSL client option: TLS/DTLS origination toward
                           ; <target>. Requires <target>/SSL.
   [-Z <SSL>]              ; SSL server option: static TLS/DTLS termination

@@ -43,12 +43,7 @@ Go 1.24以上が必要。
 ## 使い方
 
 ```
-gopr [option] <target> <listen>
-gopr -C <file>
-
--C <file>                 ; コマンドラインの代わりに<file>からすべての引数を
-                          ; 読み込む(後述「設定ファイルからの引数指定」参照)。
-                          ; -C指定時は他の引数を指定できない。
+gopr [option] [<target> <listen>]
 
 <target>                  ; 通常は <host:port>[/TCP|UDP][/SSL]。他に以下の
                           ; 2形式があり、転送の代わりにproxy/socksモードを
@@ -68,6 +63,9 @@ gopr -C <file>
                           ; -F参照。
 
 [option]
+  [-C <file>]             ; コマンドラインの代わりに<file>からすべての引数を
+                          ; 読み込む(後述「設定ファイルからの引数指定」参照)。
+                          ; -C指定時は他の引数を指定できない。
   [-Q <SSL>]              ; SSL client option: targetへのTLS/DTLS開始。
                           ; <target>/SSL が必要。
   [-Z <SSL>]              ; SSL server option: listenでの静的証明書による

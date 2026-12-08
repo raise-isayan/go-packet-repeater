@@ -20,17 +20,7 @@ var keywordOrder = map[string]int{
 
 // Usage is gopr's command-line synopsis, printed by -help and appended to
 // the error returned when the positional argument count is wrong.
-const Usage = `gopr [option] <target> <listen>
-gopr -C <file>
-
--C <file>               ; read all arguments from <file> instead of the
-                        ; command line. Same syntax as the command line
-                        ; ("--" included); newlines are treated as
-                        ; whitespace, and "..." / '...' quote a value
-                        ; containing spaces. Inside "...", \" and \\
-                        ; escape " and \; '...' has no escapes.
-                        ; Nothing else may be given with -C, and
-                        ; <file> may not contain -C.
+const Usage = `gopr [option] [<target> <listen>]
 
 <target>                ; normally <host:port>[/TCP|UDP][/SSL]; two more
                         ; forms select proxy/socks mode instead of
@@ -56,7 +46,7 @@ gopr -C <file>
                         ; mode (<target> above), <port> may instead carry
                         ; a "/proxy", "/socks" or  "/socks5", "/socks4"
                         ; suffix of its own, selecting which wire
-						; protocol <listen> speaks to clients. Omitted,
+                        ; protocol <listen> speaks to clients. Omitted,
                         ; it matches <target>'s own protocol (as before
                         ; this existed). Given and differing from <target>
                         ; protocol, it converts between the HTTP-proxy,
@@ -67,6 +57,14 @@ gopr -C <file>
                         ; form above).
 
 [option]
+  [-C <file>]           ; read all arguments from <file> instead of the
+                        ; command line. Same syntax as the command line
+                        ; ("--" included); newlines are treated as
+                        ; whitespace, and "..." / '...' quote a value
+                        ; containing spaces. Inside "...", \" and \\
+                        ; escape " and \; '...' has no escapes.
+                        ; Nothing else may be given with -C, and
+                        ; <file> may not contain -C.
   [-Q <SSL>]            ; SSL client option: TLS/DTLS origination toward
                         ; <target>. Requires <target>/SSL.
   [-Z <SSL>]            ; SSL server option: static TLS/DTLS termination
