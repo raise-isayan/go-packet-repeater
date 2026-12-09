@@ -187,23 +187,30 @@ func writeUDPSession(sess *udpSession, key string, log *logx.Logger) {
 
 // relayUDPReplies copies packets arriving from Target back to the client
 // that owns sess, until the target connection is closed (idle reap) or
-// errors out.
+// errors out, or a write back to the client fails. Every exit tears the
+// session down and drops it from sessions, so the client's next packet
+// opens a fresh one: a session left in the map without this goroutine
+// would keep accepting client packets (and stay unreaped, since each one
+// refreshes sess.last) while its replies went nowhere.
 func relayUDPReplies(listenConn *net.UDPConn, sess *udpSession, clientAddr *net.UDPAddr, mu *sync.Mutex, sessions map[string]*udpSession, key string, log *logx.Logger) {
+	defer func() {
+		mu.Lock()
+		if sessions[key] == sess {
+			delete(sessions, key)
+		}
+		mu.Unlock()
+		sess.close()
+		if log.InfoEnabled() {
+			log.Info("udp %s: session closed (sent=%d recv=%d)", key, sess.sent.Load(), sess.recv.Load())
+		} else {
+			log.Warn("udp %s: session closed", key)
+		}
+	}()
+
 	buf := make([]byte, udpBufferSize)
 	for {
 		n, err := sess.conn.Read(buf)
 		if err != nil {
-			mu.Lock()
-			if sessions[key] == sess {
-				delete(sessions, key)
-			}
-			mu.Unlock()
-			sess.close()
-			if log.InfoEnabled() {
-				log.Info("udp %s: session closed (sent=%d recv=%d)", key, sess.sent.Load(), sess.recv.Load())
-			} else {
-				log.Warn("udp %s: session closed", key)
-			}
 			return
 		}
 
@@ -217,6 +224,7 @@ func relayUDPReplies(listenConn *net.UDPConn, sess *udpSession, clientAddr *net.
 		sess.last = time.Now()
 		mu.Unlock()
 		if _, err := listenConn.WriteToUDP(buf[:n], clientAddr); err != nil {
+			log.Error("udp: %s: write to client: %v", key, err)
 			return
 		}
 	}

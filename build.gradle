@@ -1,17 +1,17 @@
 /*
  * Cross-platform Go build script (Windows / Linux / macOS).
  * Run identically on every OS via the Gradle Wrapper:
- *   ./gradlew goBuildAll      (Linux / macOS)
- *   gradlew.bat goBuildAll    (Windows)
+ *   ./gradlew buildAll      (Linux / macOS)
+ *   gradlew.bat buildAll    (Windows)
  *
  * build        -> plain "go build -o gopr ./cmd/gopr" for the host
  *                 OS/architecture only (no GOOS/GOARCH override, no
  *                 cross-compilation). Mirrors running the command by hand.
- * goBuildAll   -> cross-compiles ./cmd/gopr for every target GOOS/GOARCH
+ * buildAll   -> cross-compiles ./cmd/gopr for every target GOOS/GOARCH
  *                 pair below and writes the binaries into dist/. Build
  *                 only; already-built binaries are skipped, nothing is
  *                 zipped here.
- * goReleaseAll -> zips every binary from dist/ into release/ (one zip
+ * releaseAll -> zips every binary from dist/ into release/ (one zip
  *                 per target). Depends on goBuildAll, so any missing
  *                 binary is built first automatically; binaries already
  *                 in dist/ are reused as-is.

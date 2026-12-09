@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -85,5 +86,55 @@ func TestServeUDPEncodeOnly(t *testing.T) {
 	payload := []byte("hello plaintext to dtls")
 	if got := udpRoundTrip(t, listenAddr, payload); !bytes.Equal(got, payload) {
 		t.Errorf("echoed payload = %q, want %q", got, payload)
+	}
+}
+
+// TestRelayUDPRepliesClientWriteErrorTearsDown checks that when relaying a
+// reply back to the client fails, the session is closed and dropped from
+// the session map. Left in place without its reply goroutine, it would keep
+// forwarding the client's packets (and never be reaped, since each packet
+// refreshes sess.last) while every reply was silently lost.
+func TestRelayUDPRepliesClientWriteErrorTearsDown(t *testing.T) {
+	target, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("listen target: %v", err)
+	}
+	defer target.Close()
+
+	targetConn, err := net.Dial("udp", target.LocalAddr().String())
+	if err != nil {
+		t.Fatalf("dial target: %v", err)
+	}
+
+	// A closed listener makes every WriteToUDP back to the client fail.
+	listenConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	listenConn.Close()
+
+	clientAddr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}
+	key := clientAddr.String()
+	sess := &udpSession{conn: targetConn, done: make(chan struct{}), last: time.Now()}
+	var mu sync.Mutex
+	sessions := map[string]*udpSession{key: sess}
+
+	go relayUDPReplies(listenConn, sess, clientAddr, &mu, sessions, key, logx.New(logx.LevelError, false))
+
+	// Target replies; relaying it to the client fails.
+	if _, err := target.WriteToUDP([]byte("reply"), targetConn.LocalAddr().(*net.UDPAddr)); err != nil {
+		t.Fatalf("target write: %v", err)
+	}
+
+	select {
+	case <-sess.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("session not closed after client write error")
+	}
+	mu.Lock()
+	_, ok := sessions[key]
+	mu.Unlock()
+	if ok {
+		t.Error("session still registered after client write error")
 	}
 }
